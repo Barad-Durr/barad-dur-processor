@@ -1430,7 +1430,7 @@ void BaradEditor::paint(juce::Graphics& g)
     static const char* hints[NumPages] = {
         "Turn up until the noise between words disappears.",
         "Drag the dots or turn the knobs. The pink hill is your voice live: cut what booms.",
-        "COMPRESS squeezes harder as you turn it up. MAKEUP adds loudness back.",
+        "COMPRESS squeezes harder and makes the voice denser and louder. MAKEUP adds even more.",
         "FREQUENCY = where it works (pink area). LISTEN plays only that band.",
         "Turn up for a second voice behind yours.",
         "MIX = amount, RATE = speed of the shimmer.",
