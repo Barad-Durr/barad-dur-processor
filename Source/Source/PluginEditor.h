@@ -9,7 +9,7 @@
 
 enum PageId
 {
-    PgGate, PgEq, PgComp, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx, PgPresets,
+    PgTune, PgGate, PgEq, PgComp, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx, PgPresets,
     NumPages
 };
 
@@ -62,6 +62,7 @@ private:
     void setP(int index, float value);
 
     void paintHome(juce::Graphics&, juce::Rectangle<float>);
+    void paintTune(juce::Graphics&, juce::Rectangle<float>);
     void paintGate(juce::Graphics&, juce::Rectangle<float>);
     void paintEq(juce::Graphics&, juce::Rectangle<float>);
     void paintComp(juce::Graphics&, juce::Rectangle<float>);
@@ -92,6 +93,7 @@ private:
 
     float uiIn = 0.0f, uiOut[2] = { 0.0f, 0.0f };
     float uiComp = 0.0f, uiDess = 0.0f, uiLim = 0.0f;
+    float tuneCenter = 60.0f;
 
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenView)
@@ -119,6 +121,9 @@ private:
 
     std::vector<std::unique_ptr<juce::TextButton>> tabs;
     std::vector<std::unique_ptr<juce::TextButton>> presetButtons;
+    std::vector<std::unique_ptr<juce::TextButton>> keyBtns;      // TUNE page: 12 keys
+    std::vector<std::unique_ptr<juce::TextButton>> scaleBtns;    // TUNE page: 7 scales
+    void setParamValue(int index, float value);
     std::unique_ptr<juce::ToggleButton> listenBtn;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> listenAtt;
     std::vector<std::unique_ptr<KnobControl>> knobs;      // one slot per parameter (empty for switches)

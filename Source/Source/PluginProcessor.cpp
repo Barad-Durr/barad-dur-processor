@@ -83,6 +83,8 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         dlyLp[ch] = 0.0f;
     }
     dblBuf.prepare((int) (fs * 0.1f) + 8);
+    tune.prepare(sr);
+    setLatencySamples(tune.latency());
     verb.prepare(sr, 1.8f);
     ghostFdn.prepare(sr, 3.2f);
 
@@ -213,6 +215,16 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     const int stutSize = (int) stutBuf[0].size();
 
+    TuneSettings ts;
+    ts.retune = tgt(pTuneRetune);
+    ts.amount = tgt(pTuneAmt);
+    ts.key = (int) std::lround(tgt(pTuneKey));
+    ts.scale = (int) std::lround(tgt(pTuneScale));
+    ts.humanize = tgt(pTuneHuman);
+    ts.flex = tgt(pTuneFlex);
+    ts.formantSt = tgt(pTuneFormant);
+    ts.transSt = tgt(pTuneTrans);
+
     const float* dry[2] = { dryBuf.getReadPointer(0), dryBuf.getReadPointer(1) };
     float* io[2] = { buffer.getWritePointer(0), buffer.getWritePointer(1) };
 
@@ -282,6 +294,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             gOpen = true;
             gGain = 1.0f;
         }
+
+        // ---- 1b. pitch correction (adds a fixed delay, which the host is told about) ----
+        tune.process(x[0], x[1], ts);
 
         // ---- 2. equalizer ----
         for (int ch = 0; ch < 2; ++ch)
@@ -497,8 +512,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             dblBuf.push(mid);
             const float det = pv[pDblDet];
             const float md = (0.3f + 2.2f * det) * 0.0015f;
-            const float v1 = dblBuf.read((0.021f + md * std::sin(kTwoPi * dblPh1)) * fs);
-            const float v2 = dblBuf.read((0.031f + md * std::sin(kTwoPi * dblPh2)) * fs);
+            const float t1 = pv[pDblTime] * 0.001f;
+            const float v1 = dblBuf.read((t1 + md * std::sin(kTwoPi * dblPh1)) * fs);
+            const float v2 = dblBuf.read((t1 * 1.48f + md * std::sin(kTwoPi * dblPh2)) * fs);
             const float w = pv[pDblWidth];
             const float vL = v1 * (0.5f + 0.5f * w) + v2 * (0.5f - 0.5f * w);
             const float vR = v2 * (0.5f + 0.5f * w) + v1 * (0.5f - 0.5f * w);

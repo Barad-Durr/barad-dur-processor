@@ -12,20 +12,21 @@ namespace
     const juce::Colour kDim     (130, 112, 170);
 
     const char* const kTabNames[NumPages] = {
-        "GATE", "EQ", "COMP", "DE-ESS", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMIT", "SFX", "PRESETS"
+        "TUNE", "GATE", "EQ", "COMP", "DE-ESS", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMIT", "SFX", "PRESETS"
     };
 
     const std::vector<int>& pageKnobs(int page)
     {
         static const std::vector<std::vector<int>> t = {
+            { pTuneRetune, pTuneAmt, pTuneHuman, pTuneFlex, pTuneFormant, pTuneTrans },
             { pGateThr },
             { pLowCut, pBody, pPres, pAir, pMudF, pPresF },
             { pCompress, pMakeup },
             { pDessAmt, pDessFreq },
-            { pDblAmt },
-            { pChMix, pChRate },
+            { pDblAmt, pDblWidth, pDblDet, pDblTime },
+            { pChMix, pChDepth, pChRate },
             { pDlyMix },
-            { pVerbMix },
+            { pVerbDecay, pVerbMix, pVerbBloom, pVerbSize, pVerbPre, pVerbMetal },
             { pGhost },
             { pLimGain },
             { pDist, pBits, pFlgMix, pUnder, pPan, pSpeed, pHeli },
@@ -372,7 +373,7 @@ void ScreenView::paint(juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
     static const char* titles[NumPages] = {
-        "NOISE GATE", "EQUALIZER  -  drag the dots", "COMPRESSOR", "DE-ESSER", "DOUBLER  /  STEREO FIELD",
+        "PITCH CORRECTION  -  grey = you, purple = tuned", "NOISE GATE", "EQUALIZER  -  drag the dots", "COMPRESSOR", "DE-ESSER", "DOUBLER  /  STEREO FIELD",
         "CHORUS  /  STEREO FIELD", "DELAY", "REVERB", "GHOST", "LIMITER", "SOUND FX  /  STEREO FIELD", "PRESETS"
     };
     drawScreenFrame(g, r, titles[page]);
@@ -381,6 +382,7 @@ void ScreenView::paint(juce::Graphics& g)
 
     switch (page)
     {
+        case PgTune:    paintTune(g, area); break;
         case PgGate:    paintGate(g, area); break;
         case PgEq:      paintEq(g, area); break;
         case PgComp:    paintComp(g, area); break;
@@ -432,6 +434,100 @@ void ScreenView::paintHome(juce::Graphics& g, juce::Rectangle<float> a)
     one("IN", uiIn);
     one("OUT L", uiOut[0]);
     one("OUT R", uiOut[1]);
+}
+
+void ScreenView::paintTune(juce::Graphics& g, juce::Rectangle<float> a)
+{
+    static const char* names[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    auto noteName = [](int n) { return juce::String(names[((n % 12) + 12) % 12]) + juce::String(n / 12 - 1); };
+
+    const auto& tune = proc.tune;
+    const int N = TuneEngine::kHistN;
+    const int head = tune.histPos.load();
+    const int key = (int) std::lround(getP(pTuneKey));
+    const int scale = (int) std::lround(getP(pTuneScale));
+
+    // keep the view centred on where the voice is
+    float sum = 0.0f;
+    int cnt = 0;
+    for (int i = N - 60; i < N; ++i)
+    {
+        const float v = tune.histIn[(size_t) ((head + i) % N)].load();
+        if (v > 0.0f) { sum += v; ++cnt; }
+    }
+    if (cnt > 0)
+        tuneCenter += (sum / (float) cnt - tuneCenter) * 0.06f;
+
+    auto plot = a;
+    auto lab = plot.removeFromLeft(44.0f);
+    const float span = 15.0f;
+    const float lo = tuneCenter - span * 0.5f;
+    auto yOf = [&](float midi) { return plot.getBottom() - (midi - lo) / span * plot.getHeight(); };
+
+    g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
+    for (int n = (int) std::ceil(lo); n <= (int) std::floor(lo + span); ++n)
+    {
+        const bool ok = TuneEngine::allowed(((n % 12) + 12) % 12, key, scale);
+        const float y = yOf((float) n);
+        g.setColour(kViolet.withAlpha(ok ? 0.22f : 0.06f));
+        g.drawHorizontalLine((int) y, plot.getX(), plot.getRight());
+        g.setColour(ok ? kLight : kDim.withAlpha(0.5f));
+        g.drawText(noteName(n), juce::Rectangle<float>(lab.getX(), y - 7.0f, lab.getWidth() - 6.0f, 14.0f).toNearestInt(),
+                   juce::Justification::centredRight, false);
+    }
+
+    g.saveState();
+    g.reduceClipRegion(plot.toNearestInt());
+
+    juce::Path pin, pout;
+    bool penIn = false, penOut = false;
+    for (int i = 0; i < N; ++i)
+    {
+        const int idx = (head + i) % N;
+        const float x = plot.getX() + plot.getWidth() * (float) i / (float) (N - 1);
+        const float vi = tune.histIn[(size_t) idx].load();
+        const float vo = tune.histOut[(size_t) idx].load();
+        if (vi > 0.0f)
+        {
+            if (!penIn) { pin.startNewSubPath(x, yOf(vi)); penIn = true; } else pin.lineTo(x, yOf(vi));
+        }
+        else penIn = false;
+        if (vo > 0.0f)
+        {
+            if (!penOut) { pout.startNewSubPath(x, yOf(vo)); penOut = true; } else pout.lineTo(x, yOf(vo));
+        }
+        else penOut = false;
+    }
+    g.setColour(kLight.withAlpha(0.45f));
+    g.strokePath(pin, juce::PathStrokeType(1.2f));
+    glowLine(g, pout, kViolet, 1.8f);
+    g.restoreState();
+
+    // readout: what you sang, how far off, and where it was moved to
+    const int last = (head + N - 1) % N;
+    const float li = tune.histIn[(size_t) last].load();
+    const float lo2 = tune.histOut[(size_t) last].load();
+    juce::String text = "LISTENING...";
+    if (li > 0.0f)
+    {
+        const int nIn = (int) std::lround(li);
+        const int cents = (int) std::lround((li - (float) nIn) * 100.0f);
+        text = noteName(nIn) + "  " + (cents >= 0 ? "+" : "") + juce::String(cents) + " ct   >   "
+             + noteName((int) std::lround(lo2));
+    }
+    auto box = juce::Rectangle<float>(plot.getCentreX() - 120.0f, plot.getY() + 8.0f, 240.0f, 26.0f);
+    g.setColour(juce::Colour(10, 6, 22).withAlpha(0.75f));
+    g.fillRoundedRectangle(box, 7.0f);
+    g.setColour(kViolet.withAlpha(0.6f));
+    g.drawRoundedRectangle(box, 7.0f, 1.2f);
+    g.setColour(kLight);
+    g.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
+    g.drawText(text, box.toNearestInt(), juce::Justification::centred, false);
+
+    g.setFont(juce::Font(juce::FontOptions(10.0f)));
+    g.setColour(kDim);
+    g.drawText("GREY = IN    PURPLE = TUNED", plot.removeFromBottom(18.0f).toNearestInt(),
+               juce::Justification::centredRight, false);
 }
 
 void ScreenView::paintGate(juce::Graphics& g, juce::Rectangle<float> a)
@@ -967,6 +1063,27 @@ BaradEditor::BaradEditor(BaradProcessor& p)
     listenAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, paramDefs()[pDessListen].id, *listenBtn);
     addChildComponent(*listenBtn);
 
+    {
+        static const char* keyNames[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+        for (int i = 0; i < 12; ++i)
+        {
+            auto b = std::make_unique<juce::TextButton>(keyNames[i]);
+            b->setClickingTogglesState(false);
+            b->onClick = [this, i] { setParamValue(pTuneKey, (float) i); };
+            addChildComponent(*b);
+            keyBtns.push_back(std::move(b));
+        }
+        static const char* scaleNames[7] = { "CHROMATIC", "MAJOR", "MINOR", "HARM. MINOR", "MAJ. PENTA", "MIN. PENTA", "DORIAN" };
+        for (int i = 0; i < 7; ++i)
+        {
+            auto b = std::make_unique<juce::TextButton>(scaleNames[i]);
+            b->setClickingTogglesState(false);
+            b->onClick = [this, i] { setParamValue(pTuneScale, (float) i); };
+            addChildComponent(*b);
+            scaleBtns.push_back(std::move(b));
+        }
+    }
+
     const auto& presets = presetList();
     for (int i = 0; i < (int) presets.size(); ++i)
     {
@@ -990,6 +1107,12 @@ BaradEditor::~BaradEditor()
 {
     stopTimer();
     setLookAndFeel(nullptr);
+}
+
+void BaradEditor::setParamValue(int index, float value)
+{
+    if (auto* prm = baradProc.apvts.getParameter(paramDefs()[index].id))
+        prm->setValueNotifyingHost(prm->convertTo0to1(value));
 }
 
 void BaradEditor::applyPreset(int index)
@@ -1025,13 +1148,43 @@ void BaradEditor::layoutPage()
     for (auto& k : knobs) if (k) k->setVisible(false);
     for (auto& b : presetButtons) b->setVisible(false);
     if (listenBtn) listenBtn->setVisible(false);
+    for (auto& b : keyBtns) b->setVisible(false);
+    for (auto& b : scaleBtns) b->setVisible(false);
 
     const juce::Rectangle<int> panel(552, 108, 372, 452);
+
+    if (page == PgTune)
+    {
+        const auto& tk = pageKnobs(PgTune);
+        for (int i = 0; i < 2; ++i)
+        {
+            auto* k = knobs[(size_t) tk[(size_t) i]].get();
+            k->setBounds(panel.getX() + i * 186 + 6, panel.getY() + 12, 174, 132);
+            k->setVisible(true);
+        }
+        for (int i = 0; i < 4; ++i)
+        {
+            auto* k = knobs[(size_t) tk[(size_t) (2 + i)]].get();
+            k->setBounds(panel.getX() + i * 93 + 2, panel.getY() + 322, 89, 122);
+            k->setVisible(true);
+        }
+        for (int i = 0; i < 12; ++i)
+        {
+            keyBtns[(size_t) i]->setBounds(panel.getX() + 12 + (i % 6) * 58, panel.getY() + 168 + (i / 6) * 30, 54, 26);
+            keyBtns[(size_t) i]->setVisible(true);
+        }
+        for (int i = 0; i < 7; ++i)
+        {
+            scaleBtns[(size_t) i]->setBounds(panel.getX() + 12 + (i % 4) * 87, panel.getY() + 252 + (i / 4) * 30, 83, 26);
+            scaleBtns[(size_t) i]->setVisible(true);
+        }
+        return;
+    }
 
     if (page == PgPresets)
     {
         const int cols = 2;
-        const int w = panel.getWidth() / cols, h = 42;
+        const int w = panel.getWidth() / cols, h = 36;
         for (int i = 0; i < (int) presetButtons.size(); ++i)
         {
             presetButtons[(size_t) i]->setBounds(panel.getX() + (i % cols) * w + 4,
@@ -1043,7 +1196,7 @@ void BaradEditor::layoutPage()
 
     const auto& ids = pageKnobs(page);
     const int n = (int) ids.size();
-    const int cols = n >= 7 ? 4 : (n >= 3 ? 3 : juce::jmax(1, n)), cw = panel.getWidth() / cols;
+    const int cols = n >= 7 ? 4 : (n == 4 ? 2 : (n >= 3 ? 3 : juce::jmax(1, n))), cw = panel.getWidth() / cols;
     const int rows = (n + cols - 1) / cols;
     const int ch = rows == 1 ? (n == 1 ? 270 : 220) : 150;
     const int top = panel.getY() + (rows == 1 ? 20 : 16);
@@ -1063,6 +1216,20 @@ void BaradEditor::layoutPage()
 
 void BaradEditor::timerCallback()
 {
+    if (page == PgTune && keyBtns.size() == 12 && scaleBtns.size() == 7)
+    {
+        auto readP = [this](int idx)
+        {
+            auto* r = baradProc.apvts.getRawParameterValue(paramDefs()[idx].id);
+            return r != nullptr ? (int) std::lround(r->load()) : 0;
+        };
+        const int key = readP(pTuneKey), scale = readP(pTuneScale);
+        for (int i = 0; i < 12; ++i)
+            keyBtns[(size_t) i]->setToggleState(i == key, juce::dontSendNotification);
+        for (int i = 0; i < 7; ++i)
+            scaleBtns[(size_t) i]->setToggleState(i == scale, juce::dontSendNotification);
+    }
+
     for (int c = 0; c < 2; ++c)
     {
         const float v = baradProc.outPeak[c].load();
@@ -1428,6 +1595,7 @@ void BaradEditor::paint(juce::Graphics& g)
     }
 
     static const char* hints[NumPages] = {
+        "",
         "Turn up until the noise between words disappears.",
         "Drag the dots or turn the knobs. The pink hill is your voice live: cut what booms.",
         "COMPRESS squeezes harder and makes the voice denser and louder. MAKEUP adds even more.",
@@ -1443,7 +1611,15 @@ void BaradEditor::paint(juce::Graphics& g)
     };
     g.setFont(juce::Font(juce::FontOptions(11.5f)));
     g.setColour(kDim);
-    g.drawFittedText(hints[page], 568, 500, 340, 48, juce::Justification::centred, 3);
+    if (page != PgTune)
+        g.drawFittedText(hints[page], 568, 500, 340, 48, juce::Justification::centred, 3);
+    else
+    {
+        g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+        g.setColour(kDim);
+        g.drawText("KEY", 568, 108 + 148, 340, 16, juce::Justification::centred, false);
+        g.drawText("SCALE", 568, 108 + 232, 340, 16, juce::Justification::centred, false);
+    }
 }
 
 void BaradEditor::resized()
