@@ -156,8 +156,7 @@ inline void deriveParams(float* v)
     v[pIn] = 0.0f;  v[pTone] = 0.5f;  v[pSpace] = 0.0f;  v[pAirMacro] = 0.5f;
     v[pOut] = 0.0f; v[pMix] = 1.0f;   v[pGateRel] = 120.0f;
 
-    // one COMP knob. The processor works relative to the voice level (so it behaves the same for quiet
-    // and loud recordings); these two values only feed the little curve on the screen.
+    // one COMP knob: fixed threshold that gets lower and a ratio that gets higher as you turn it up.
     const float a = v[pCompress];
     v[pCompThr] = -18.0f - 22.0f * a;
     v[pRatio] = 1.0f + 9.0f * a;

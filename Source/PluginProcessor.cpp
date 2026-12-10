@@ -194,8 +194,6 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     const float cAmt = tgt(pCompress);
     const float cRatio = std::max(1.0f, tgt(pRatio));
-    const float cRmsK = 1.0f / (0.4f * fs);
-    const float cAvgK = 1.0f / (1.0f * fs);
     const float cAtk = std::exp(-1.0f / (std::max(0.05f, tgt(pAttack)) * 0.001f * fs));
     const float cRel = std::exp(-1.0f / (std::max(1.0f, tgt(pRelease)) * 0.001f * fs));
 
@@ -297,17 +295,19 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
 
         // ---- 3. compressor (stereo linked) ----
-        // The threshold follows the voice level, so the COMPRESS knob always means the same amount of
-        // squeeze: low = gentle, 100% = about 20 dB of gain reduction. The average gain reduction is more than
-        // made up again (x1.35), so turning it up also makes the voice louder and denser.
+        // The classic fixed-threshold compressor. At the top of the COMPRESS knob the voice is also pushed
+        // harder into it (up to +12 dB of drive), so 100% squeezes 10-15 dB. A part of what it squeezes is
+        // given back as loudness, and the MAKEUP knob adds more.
         if (cAmt > 0.001f)
         {
+            const float cThr = tgt(pCompThr);
+            const float drive = dbToLin(12.0f * cAmt);
+            x[0] *= drive;
+            x[1] *= drive;
+
             const float lvl = std::max(std::abs(x[0]), std::abs(x[1]));
             const float lvlDb = 20.0f * std::log10(std::max(lvl, 1.0e-6f));
-            cRms += (lvl * lvl - cRms) * cRmsK;
-            const float rmsDb = 10.0f * std::log10(std::max(cRms, 1.0e-9f));
-            const float thr = std::max(rmsDb, -60.0f) + 6.0f - 28.0f * cAmt;
-            const float over = lvlDb - thr;
+            const float over = lvlDb - cThr;
             float grT = 0.0f;
             if (2.0f * over < -6.0f)
                 grT = 0.0f;
@@ -320,18 +320,16 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
                 grT = (1.0f / cRatio - 1.0f) * over;
 
             cGr = grT + (grT < cGr ? cAtk : cRel) * (cGr - grT);
-            cAvgGr += (cGr - cAvgGr) * cAvgK;
             minComp = std::min(minComp, cGr);
 
-            const float g = dbToLin(cGr - 1.35f * cAvgGr);
-            for (int ch = 0; ch < 2; ++ch)
-                x[ch] *= g;
+            const float autoMake = 0.25f * (-cThr) * (1.0f - 1.0f / cRatio);
+            const float g = dbToLin(cGr + autoMake + tgt(pMakeup));
+            x[0] *= g;
+            x[1] *= g;
         }
         else
         {
             cGr = 0.0f;
-        }
-        {
             const float mk = dbToLin(tgt(pMakeup));
             x[0] *= mk;
             x[1] *= mk;

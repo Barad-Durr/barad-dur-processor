@@ -16,7 +16,3 @@ SolidCompression=yes
 
 [Files]
 Source: "..\dist\Barad-Dur Processor.vst3\*"; DestDir: "{commoncf64}\VST3\Barad-Dur Processor.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\dist\Barad-Dur Processor.exe"; DestDir: "{app}"; Flags: ignoreversion
-
-[Icons]
-Name: "{autoprograms}\Barad-Dur Processor"; Filename: "{app}\Barad-Dur Processor.exe"

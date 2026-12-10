@@ -29,9 +29,9 @@ else()
 endif()
 
 if(APPLE)
-    set(BARAD_FORMATS AU VST3 Standalone)
+    set(BARAD_FORMATS AU VST3)
 else()
-    set(BARAD_FORMATS VST3 Standalone)
+    set(BARAD_FORMATS VST3)
 endif()
 
 juce_add_plugin(BaradDurProcessor
