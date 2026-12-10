@@ -824,7 +824,6 @@ BaradEditor::BaradEditor(BaradProcessor& p)
     : AudioProcessorEditor(&p), baradProc(p), screen(p)
 {
     setLookAndFeel(&lnf);
-    setSize(940, 576);
 
     for (int i = 0; i < NumPages; ++i)
     {
@@ -857,6 +856,7 @@ BaradEditor::BaradEditor(BaradProcessor& p)
 
     addAndMakeVisible(screen);
     setPage(PgEq);
+    setSize(940, 576);
     startTimerHz(30);
 }
 
@@ -894,6 +894,8 @@ void BaradEditor::setPage(int newPage)
 
 void BaradEditor::layoutPage()
 {
+    if (knobs.size() != (size_t) NumParams)
+        return;
     for (auto& k : knobs) if (k) k->setVisible(false);
     for (auto& b : presetButtons) b->setVisible(false);
 
@@ -1017,6 +1019,8 @@ void BaradEditor::paint(juce::Graphics& g)
 void BaradEditor::resized()
 {
     cache = juce::Image();
+    if (tabs.size() != (size_t) NumPages || knobs.size() != (size_t) NumParams)
+        return;
     const int tabW = (getWidth() - 24) / NumPages;
     for (int i = 0; i < NumPages; ++i)
         tabs[(size_t) i]->setBounds(12 + i * tabW, 68, tabW, 30);
