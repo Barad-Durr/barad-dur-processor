@@ -40,7 +40,6 @@ jobs:
         run: |
           mkdir -p dist
           find build -type d -name "Barad-Dur Processor.vst3" -exec cp -R {} dist/ \;
-          find build -type f -name "Barad-Dur Processor.exe" -exec cp {} dist/ \;
           ls -R dist | head -50
           choco install innosetup -y --no-progress
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" installer/BaradDurProcessor.iss
@@ -53,13 +52,11 @@ jobs:
           mkdir -p dist
           find build -type d -name "Barad-Dur Processor.vst3" -exec cp -R {} dist/ \;
           find build -type d -name "Barad-Dur Processor.component" -exec cp -R {} dist/ \;
-          find build -type d -name "Barad-Dur Processor.app" -exec cp -R {} dist/ \;
-          for b in dist/*.vst3 dist/*.component dist/*.app; do codesign --force --deep -s - "$b"; done
+          for b in dist/*.vst3 dist/*.component; do codesign --force --deep -s - "$b"; done
           ls -R dist | head -50
-          mkdir -p pkgroot/Library/Audio/Plug-Ins/Components pkgroot/Library/Audio/Plug-Ins/VST3 pkgroot/Applications
+          mkdir -p pkgroot/Library/Audio/Plug-Ins/Components pkgroot/Library/Audio/Plug-Ins/VST3
           cp -R "dist/Barad-Dur Processor.component" pkgroot/Library/Audio/Plug-Ins/Components/
           cp -R "dist/Barad-Dur Processor.vst3" pkgroot/Library/Audio/Plug-Ins/VST3/
-          cp -R "dist/Barad-Dur Processor.app" pkgroot/Applications/
           pkgbuild --root pkgroot --identifier com.baraddur.audio.processor.installer --version 2.0.0 --install-location / BaradDurProcessor-Mac-Installer.pkg
           ls
 
