@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <vector>
@@ -92,6 +93,20 @@ private:
     float uiIn = 0.0f, uiOut[2] = { 0.0f, 0.0f };
     float uiComp = 0.0f, uiDess = 0.0f, uiLim = 0.0f;
 
+    // living syrup: pool, pouring cup, splashes and bubbles
+    struct Drop { float x, y, vx, vy, life, size; bool bubble; };
+    std::vector<Drop> drops;
+    std::array<float, NumParams> lastNorm {};
+    bool lastInit = false;
+    float act = 0.0f, tilt = 0.0f, fill = 0.25f, outLv = 0.0f, fxPhase = 0.0f;
+    float rippleAmp = 0.0f, cupLevel = 1.0f;
+    juce::Random rng;
+
+    void updateFx();
+    float poolY(float x, juce::Rectangle<float> inner) const;
+    void paintPool(juce::Graphics&, juce::Rectangle<float> r);
+    void paintPour(juce::Graphics&, juce::Rectangle<float> r);
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenView)
 };
 
@@ -117,6 +132,8 @@ private:
 
     std::vector<std::unique_ptr<juce::TextButton>> tabs;
     std::vector<std::unique_ptr<juce::TextButton>> presetButtons;
+    std::unique_ptr<juce::ToggleButton> listenBtn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> listenAtt;
     std::vector<std::unique_ptr<KnobControl>> knobs;      // one slot per parameter (empty for switches)
 
     ScreenView screen;
@@ -125,6 +142,11 @@ private:
     int page = PgEq;
     juce::String presetName { "INIT" };
     float meterSm[2] = { 0.0f, 0.0f };
+
+    struct Spark { float x, y, v, s, ph; };
+    std::array<Spark, 18> sparks {};
+    float hdrPhase = 0.0f;
+    juce::Random hdrRng;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BaradEditor)
 };

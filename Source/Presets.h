@@ -42,8 +42,8 @@ inline const std::vector<Preset>& presetList()
         { "LOFI RADIO", {
             { "lowCut", 300.0f }, { "body", 3.0f }, { "pres", 3.0f }, { "air", -8.0f },
             { "bits", 0.55f }, { "distortion", 0.35f }, { "compress", 0.7f } } },
-        { "STUTTER EDIT", {
-            { "stutter", 0.7f }, { "speed", 0.7f }, { "dlyMix", 0.3f }, { "distortion", 0.15f }, { "verbMix", 0.15f } } },
+        { "TAPE ECHO", {
+            { "speed", 0.5f }, { "dlyMix", 0.35f }, { "distortion", 0.15f }, { "verbMix", 0.15f }, { "compress", 0.3f } } },
         { "WIDE DOUBLE", {
             { "dblAmt", 0.8f }, { "chMix", 0.35f }, { "verbMix", 0.15f }, { "air", 2.0f }, { "compress", 0.35f } } }
     };

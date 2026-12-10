@@ -10,7 +10,7 @@ enum ParamIndex
     pGateThr, pGateRel,
     pLowCut, pBody, pPres, pAir, pMudF, pPresF,
     pCompress, pCompThr, pRatio, pAttack, pRelease, pMakeup, pCompMix,
-    pDessAmt, pDessFreq,
+    pDessAmt, pDessFreq, pDessListen,
     pDist,
     pBits, pRate, pCrushMix, pUnder,
     pFlgMix, pFlgRate, pFlgDepth, pFlgFb, pPan, pSpeed,
@@ -65,6 +65,7 @@ inline const ParamDef* paramDefs()
         { "dessAmt",      "AMOUNT",       0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "dessFreq",     "FREQUENCY",  3000.0f, 10000.0f, 6500.0f, 1.0f, "Hz", 0, false },
 
+        { "dessListen",   "LISTEN",       0.0f,  1.0f,   0.0f,  1.0f, "",   0, true },
         { "distortion",   "DRIVE",        0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
 
         { "bits",         "CRUSH",         0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
@@ -105,7 +106,7 @@ inline const ParamDef* paramDefs()
         { "ghostRise",    "RISE",         0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
 
         { "limCeil",      "CEILING",    -12.0f,  0.0f,  -0.3f,  1.0f, "dB", 1, false },
-        { "limGain",      "LOUDNESS",         0.0f, 12.0f,   0.0f,  1.0f, "dB", 1, false },
+        { "limGain",      "THRESHOLD",  -20.0f,  0.0f,   0.0f,  1.0f, "dB", 1, false },
         { "limRel",       "RELEASE",     10.0f, 500.0f,  80.0f, 0.5f, "ms", 0, false },
 
         { "helicopter",   "HELICOPTER",   0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
@@ -135,7 +136,7 @@ inline bool isInternal(int i)
         case pIn: case pTone: case pSpace: case pAirMacro: case pOut: case pMix:
         case pGateRel:
         case pCompThr: case pRatio: case pAttack: case pRelease: case pMakeup: case pCompMix:
-        case pDessFreq: case pRate: case pCrushMix:
+        case pRate: case pCrushMix: case pStut:
         case pFlgRate: case pFlgDepth: case pFlgFb:
         case pDblWidth: case pDblDet: case pChDepth:
         case pDlyTime: case pDlyFb: case pDlyTone:
@@ -155,24 +156,24 @@ inline void deriveParams(float* v)
     v[pIn] = 0.0f;  v[pTone] = 0.5f;  v[pSpace] = 0.0f;  v[pAirMacro] = 0.5f;
     v[pOut] = 0.0f; v[pMix] = 1.0f;   v[pGateRel] = 120.0f;
 
-    // one COMP knob: threshold, ratio and make-up gain move together (thick, pumped vocal)
+    // one COMP knob. The processor works relative to the voice level (so it behaves the same for quiet
+    // and loud recordings); these two values only feed the little curve on the screen.
     const float a = v[pCompress];
-    const float ratio = 1.0f + 6.0f * a;
-    v[pCompThr] = -34.0f * a;
-    v[pRatio] = ratio;
-    v[pAttack] = 6.0f;  v[pRelease] = 110.0f;
-    v[pMakeup] = 34.0f * a * (1.0f - 1.0f / ratio) * 0.55f;
+    v[pCompThr] = -18.0f - 22.0f * a;
+    v[pRatio] = 1.0f + 9.0f * a;
+    v[pAttack] = 5.0f;  v[pRelease] = 110.0f;
+    v[pMakeup] = 0.0f;
     v[pCompMix] = 1.0f;
+    v[pStut] = 0.0f;
 
-    v[pDessFreq] = 6500.0f;
     v[pRate] = v[pBits] * 0.7f;
     v[pCrushMix] = std::min(1.0f, v[pBits] * 4.0f);
     v[pFlgRate] = 0.3f;   v[pFlgDepth] = 0.75f;  v[pFlgFb] = 0.6f;
     v[pDblWidth] = 0.9f;  v[pDblDet] = 0.45f;
     v[pChDepth] = 0.55f;
     v[pDlyTime] = 340.0f; v[pDlyFb] = 0.32f;     v[pDlyTone] = 0.55f;  v[pPing] = 1.0f;
-    v[pVerbDecay] = 2.8f; v[pVerbSize] = 1.1f;   v[pVerbBloom] = 0.5f;
-    v[pVerbPre] = 25.0f;  v[pVerbMetal] = 0.55f;
-    v[pGhostLen] = 7.0f;  v[pGhostBright] = 0.6f; v[pGhostRise] = 0.5f;
-    v[pLimCeil] = -0.3f;  v[pLimRel] = 80.0f;
+    v[pVerbDecay] = 3.2f; v[pVerbSize] = 1.0f;   v[pVerbBloom] = 0.6f;
+    v[pVerbPre] = 30.0f;  v[pVerbMetal] = 0.9f;
+    v[pGhostLen] = 7.0f;  v[pGhostBright] = 0.85f; v[pGhostRise] = 0.5f;
+    v[pLimCeil] = std::min(-0.3f, v[pLimGain]);  v[pLimRel] = 80.0f;
 }

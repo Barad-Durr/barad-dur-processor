@@ -21,14 +21,14 @@ namespace
             { pGateThr },
             { pLowCut, pBody, pPres, pAir, pMudF, pPresF },
             { pCompress },
-            { pDessAmt },
+            { pDessAmt, pDessFreq },
             { pDblAmt },
             { pChMix, pChRate },
             { pDlyMix },
             { pVerbMix },
             { pGhost },
             { pLimGain },
-            { pDist, pBits, pFlgMix, pUnder, pPan, pSpeed, pHeli, pStut },
+            { pDist, pBits, pFlgMix, pUnder, pPan, pSpeed, pHeli },
             {}
         };
         return t[(size_t) page];
@@ -58,15 +58,58 @@ namespace
         g.strokePath(p, juce::PathStrokeType(w));
     }
 
+    void drawScrew(juce::Graphics& g, float cx, float cy)
+    {
+        juce::ColourGradient cg(juce::Colour(150, 140, 175), cx - 2.0f, cy - 2.0f,
+                                juce::Colour(30, 24, 48), cx + 3.0f, cy + 3.0f, false);
+        g.setGradientFill(cg);
+        g.fillEllipse(cx - 3.5f, cy - 3.5f, 7.0f, 7.0f);
+        g.setColour(juce::Colour(10, 6, 20));
+        g.drawLine(cx - 2.0f, cy + 1.0f, cx + 2.0f, cy - 1.0f, 1.2f);
+    }
+
+    // metal bezel + dark glass, used for the screen and the knob panel
+    void drawGlassPanel(juce::Graphics& g, juce::Rectangle<float> r)
+    {
+        juce::ColourGradient bez(juce::Colour(86, 70, 120), r.getX(), r.getY(),
+                                 juce::Colour(20, 14, 36), r.getX(), r.getBottom(), false);
+        g.setGradientFill(bez);
+        g.fillRoundedRectangle(r, 13.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.10f));
+        g.drawRoundedRectangle(r.reduced(0.5f), 13.0f, 1.0f);
+
+        const auto in = r.reduced(5.0f);
+        juce::ColourGradient glass(juce::Colour(20, 10, 42), in.getX(), in.getY(),
+                                   juce::Colour(5, 3, 11), in.getX(), in.getBottom(), false);
+        g.setGradientFill(glass);
+        g.fillRoundedRectangle(in, 9.0f);
+
+        g.setColour(juce::Colours::white.withAlpha(0.022f));
+        for (float y = in.getY(); y < in.getBottom(); y += 3.0f)
+            g.fillRect(in.getX(), y, in.getWidth(), 1.0f);
+
+        juce::ColourGradient gloss(juce::Colours::white.withAlpha(0.08f), in.getX(), in.getY(),
+                                   juce::Colours::transparentWhite, in.getX(), in.getY() + in.getHeight() * 0.3f, false);
+        g.setGradientFill(gloss);
+        g.fillRoundedRectangle(in.withHeight(in.getHeight() * 0.3f), 9.0f);
+
+        g.setColour(kViolet.withAlpha(0.14f));
+        g.drawRoundedRectangle(in.reduced(2.5f), 7.0f, 3.5f);
+        g.setColour(kViolet.withAlpha(0.55f));
+        g.drawRoundedRectangle(in.reduced(0.5f), 9.0f, 1.2f);
+
+        drawScrew(g, r.getX() + 8.0f, r.getY() + 8.0f);
+        drawScrew(g, r.getRight() - 8.0f, r.getY() + 8.0f);
+        drawScrew(g, r.getX() + 8.0f, r.getBottom() - 8.0f);
+        drawScrew(g, r.getRight() - 8.0f, r.getBottom() - 8.0f);
+    }
+
     void drawScreenFrame(juce::Graphics& g, juce::Rectangle<float> r, const juce::String& title)
     {
-        g.setColour(juce::Colour(5, 3, 12));
-        g.fillRoundedRectangle(r, 10.0f);
-        g.setColour(kViolet.withAlpha(0.5f));
-        g.drawRoundedRectangle(r.reduced(0.5f), 10.0f, 1.2f);
+        drawGlassPanel(g, r);
         g.setColour(kDim);
         g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-        g.drawText(title, r.reduced(14.0f, 8.0f).removeFromTop(16.0f).toNearestInt(),
+        g.drawText(title, r.reduced(20.0f, 10.0f).removeFromTop(16.0f).toNearestInt(),
                    juce::Justification::centredLeft, false);
     }
 
@@ -95,6 +138,11 @@ namespace
         g.fillRoundedRectangle(f.expanded(0.0f, 1.5f), 3.0f);
         g.setColour(c);
         g.fillRoundedRectangle(f, 3.0f);
+        if (f.getWidth() > 3.0f)
+        {
+            g.setColour(juce::Colours::white.withAlpha(0.25f));
+            g.fillRoundedRectangle(f.withHeight(f.getHeight() * 0.4f).reduced(1.0f, 0.5f), 2.0f);
+        }
     }
 }
 
@@ -109,6 +157,14 @@ void NeonLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int widt
     const auto c = b.getCentre();
     const float r = (float) juce::jmin(width, height) * 0.5f;
     const bool hot = s.isMouseOverOrDragging();
+
+    if (s.isMouseButtonDown())
+    {
+        juce::ColourGradient halo(kPink.withAlpha(0.38f), c.x, c.y, juce::Colours::transparentBlack,
+                                  c.x + r * 1.25f, c.y, true);
+        g.setGradientFill(halo);
+        g.fillEllipse(c.x - r * 1.25f, c.y - r * 1.25f, r * 2.5f, r * 2.5f);
+    }
 
     // LED ring
     const int leds = 23;
@@ -135,22 +191,42 @@ void NeonLookAndFeel::drawRotarySlider(juce::Graphics& g, int x, int y, int widt
         }
     }
 
-    // metal disc
+    // metal disc: shadow, knurled edge, brushed face
     const float dr = r - 12.0f;
-    juce::ColourGradient grad(juce::Colour(60, 46, 96), c.x - dr * 0.4f, c.y - dr * 0.6f,
-                              juce::Colour(14, 9, 28), c.x + dr * 0.5f, c.y + dr * 0.7f, false);
-    g.setGradientFill(grad);
+    g.setColour(juce::Colours::black.withAlpha(0.55f));
+    g.fillEllipse(c.x - dr + 1.0f, c.y - dr + 4.0f, dr * 2.0f, dr * 2.0f);
+
+    g.setColour(juce::Colour(14, 9, 26));
     g.fillEllipse(c.x - dr, c.y - dr, dr * 2.0f, dr * 2.0f);
-    g.setColour(hot ? kViolet : kViolet.withAlpha(0.45f));
-    g.drawEllipse(c.x - dr, c.y - dr, dr * 2.0f, dr * 2.0f, 1.4f);
+    g.setColour(juce::Colour(110, 92, 150));
+    for (int i = 0; i < 40; ++i)
+    {
+        const float a2 = (float) i / 40.0f * juce::MathConstants<float>::twoPi;
+        g.drawLine(c.x + std::sin(a2) * (dr - 2.5f), c.y - std::cos(a2) * (dr - 2.5f),
+                   c.x + std::sin(a2) * dr, c.y - std::cos(a2) * dr, 1.0f);
+    }
+    const float fr = dr - 3.5f;
+    juce::ColourGradient grad(juce::Colour(118, 100, 160), c.x - fr * 0.5f, c.y - fr * 0.7f,
+                              juce::Colour(18, 11, 34), c.x + fr * 0.6f, c.y + fr * 0.8f, false);
+    grad.addColour(0.45, juce::Colour(54, 40, 90));
+    g.setGradientFill(grad);
+    g.fillEllipse(c.x - fr, c.y - fr, fr * 2.0f, fr * 2.0f);
+    const float cr = fr * 0.55f;
+    juce::ColourGradient cap(juce::Colour(30, 20, 56), c.x, c.y - cr, juce::Colour(8, 5, 16), c.x, c.y + cr, false);
+    g.setGradientFill(cap);
+    g.fillEllipse(c.x - cr, c.y - cr, cr * 2.0f, cr * 2.0f);
+    g.setColour(hot ? kViolet : kViolet.withAlpha(0.5f));
+    g.drawEllipse(c.x - fr, c.y - fr, fr * 2.0f, fr * 2.0f, 1.2f);
+    g.setColour(juce::Colours::white.withAlpha(0.10f));
+    g.drawEllipse(c.x - cr, c.y - cr, cr * 2.0f, cr * 2.0f, 1.0f);
 
     // pointer
     const float a = startAngle + sliderPos * (endAngle - startAngle);
     juce::Path p;
-    p.addRoundedRectangle(-1.6f, -dr + 3.0f, 3.2f, dr * 0.45f, 1.4f);
+    p.addRoundedRectangle(-1.8f, -fr + 3.0f, 3.6f, fr * 0.5f, 1.6f);
     p.applyTransform(juce::AffineTransform::rotation(a).translated(c.x, c.y));
     g.setColour(kPink.withAlpha(0.35f));
-    g.strokePath(p, juce::PathStrokeType(4.0f));
+    g.strokePath(p, juce::PathStrokeType(5.0f));
     g.setColour(kPink.brighter(0.5f));
     g.fillPath(p);
 }
@@ -289,6 +365,7 @@ void ScreenView::timerCallback()
     uiComp = uiComp * 0.8f + proc.compGR.load() * 0.2f;
     uiDess = uiDess * 0.8f + proc.dessGR.load() * 0.2f;
     uiLim  = uiLim * 0.8f + proc.limGR.load() * 0.2f;
+    updateFx();
     repaint();
 }
 
@@ -302,6 +379,8 @@ void ScreenView::paint(juce::Graphics& g)
     drawScreenFrame(g, r, titles[page]);
     auto area = r.reduced(16.0f, 30.0f);
     area.removeFromBottom(2.0f);
+
+    paintPool(g, r);
 
     switch (page)
     {
@@ -322,6 +401,280 @@ void ScreenView::paint(juce::Graphics& g)
             g.drawFittedText("Pick a preset on the right.\nEvery knob stays free after loading it.",
                              area.toNearestInt(), juce::Justification::centred, 3);
             break;
+    }
+
+    paintPour(g, r);
+}
+
+// ---- living syrup ------------------------------------------------------------
+void ScreenView::updateFx()
+{
+    // how much were the knobs moved since the last tick?
+    float sum = 0.0f;
+    for (int i = 0; i < NumParams; ++i)
+    {
+        if (paramDefs()[i].isBool || isInternal(i))
+            continue;
+        auto* raw = proc.apvts.getRawParameterValue(paramDefs()[i].id);
+        if (raw == nullptr)
+            continue;
+        const float span = juce::jmax(0.0001f, paramDefs()[i].mx - paramDefs()[i].mn);
+        const float n = (raw->load() - paramDefs()[i].mn) / span;
+        if (lastInit)
+            sum += std::abs(n - lastNorm[(size_t) i]);
+        lastNorm[(size_t) i] = n;
+    }
+    lastInit = true;
+
+    act = juce::jmax(act * 0.94f, juce::jmin(1.0f, sum * 22.0f));
+    const float target = juce::jlimit(0.0f, 1.0f, act * 1.4f);
+    tilt += (target - tilt) * 0.2f;
+    const float s = juce::jlimit(0.0f, 1.0f, (tilt - 0.25f) / 0.5f);
+
+    if (s > 0.05f)
+    {
+        fill += s * 0.006f;
+        cupLevel -= s * 0.010f;
+    }
+    else
+        cupLevel += 0.004f;
+    fill = juce::jlimit(0.0f, 1.0f, fill - 0.0012f);
+    cupLevel = juce::jlimit(0.25f, 1.0f, cupLevel);
+
+    const float lvTarget = std::sqrt(juce::jlimit(0.0f, 1.0f, juce::jmax(uiOut[0], uiOut[1])));
+    outLv += (lvTarget - outLv) * 0.2f;
+    rippleAmp = s > 0.05f ? 6.0f * s : rippleAmp * 0.92f;
+    fxPhase += 0.07f;
+
+    const auto inner = getLocalBounds().toFloat().reduced(8.0f);
+    if (inner.getWidth() < 10.0f)
+        return;
+
+    const float impactX = inner.getRight() - 120.0f - 24.0f;
+
+    if (s > 0.3f)
+        for (int k = 0; k < 2; ++k)
+            drops.push_back({ impactX, poolY(impactX, inner), (rng.nextFloat() - 0.5f) * 4.4f,
+                              -(2.5f + rng.nextFloat() * 3.0f), 1.0f, 1.5f + rng.nextFloat() * 2.0f, false });
+
+    const float bubbleRate = 0.06f + outLv * 0.4f + s * 0.5f;
+    if (drops.size() < 80 && rng.nextFloat() < bubbleRate)
+    {
+        const float bx = inner.getX() + 10.0f + rng.nextFloat() * (inner.getWidth() - 20.0f);
+        const float by = poolY(bx, inner) + 6.0f + rng.nextFloat() * (inner.getBottom() - poolY(bx, inner) - 10.0f);
+        drops.push_back({ bx, by, 0.0f, -(0.4f + rng.nextFloat() * 0.8f), 1.0f, 1.5f + rng.nextFloat() * 2.5f, true });
+    }
+
+    for (auto& d : drops)
+    {
+        if (d.bubble)
+        {
+            d.y += d.vy;
+            d.x += std::sin(fxPhase * 2.0f + d.size * 5.0f) * 0.25f;
+            if (d.y <= poolY(d.x, inner))
+                d.life = 0.0f;
+        }
+        else
+        {
+            d.x += d.vx;
+            d.y += d.vy;
+            d.vy += 0.28f;
+            d.life -= 0.012f;
+            if (d.vy > 0.0f && d.y >= poolY(d.x, inner))
+                d.life = 0.0f;
+        }
+    }
+    drops.erase(std::remove_if(drops.begin(), drops.end(), [](const Drop& d) { return d.life <= 0.0f; }), drops.end());
+}
+
+float ScreenView::poolY(float x, juce::Rectangle<float> inner) const
+{
+    const float base = inner.getBottom() - inner.getHeight() * (0.06f + 0.30f * fill + 0.10f * outLv);
+    const float a1 = 2.5f + 8.0f * outLv + 3.0f * tilt;
+    const float a2 = 1.5f + 4.0f * outLv;
+    const float impactX = inner.getRight() - 120.0f - 24.0f;
+    const float dx = std::abs(x - impactX);
+    return base + a1 * std::sin(x * 0.024f + fxPhase * 1.4f) + a2 * std::sin(x * 0.041f - fxPhase)
+         + rippleAmp * std::sin(dx * 0.12f - fxPhase * 5.0f) * std::exp(-dx * 0.02f);
+}
+
+void ScreenView::paintPool(juce::Graphics& g, juce::Rectangle<float> r)
+{
+    const auto inner = r.reduced(8.0f);
+    juce::Path clip;
+    clip.addRoundedRectangle(inner, 10.0f);
+
+    g.saveState();
+    g.reduceClipRegion(clip);
+
+    juce::Path wave, line;
+    wave.startNewSubPath(inner.getX(), inner.getBottom());
+    bool first = true;
+    float topY = inner.getBottom();
+    for (float x = inner.getX(); x <= inner.getRight() + 0.5f; x += 6.0f)
+    {
+        const float y = poolY(x, inner);
+        topY = juce::jmin(topY, y);
+        wave.lineTo(x, y);
+        if (first) { line.startNewSubPath(x, y); first = false; }
+        else line.lineTo(x, y);
+    }
+    wave.lineTo(inner.getRight(), inner.getBottom());
+    wave.closeSubPath();
+
+    g.setGradientFill(juce::ColourGradient(kViolet.withAlpha(0.42f), 0.0f, topY,
+                                           juce::Colour(60, 10, 130).withAlpha(0.60f), 0.0f, inner.getBottom(), false));
+    g.fillPath(wave);
+    glowLine(g, line, kPink, 1.3f);
+    g.restoreState();
+}
+
+void ScreenView::paintPour(juce::Graphics& g, juce::Rectangle<float> r)
+{
+    const auto inner = r.reduced(8.0f);
+    const float s = juce::jlimit(0.0f, 1.0f, (tilt - 0.25f) / 0.5f);
+
+    // bubbles and splashes
+    g.saveState();
+    juce::Path clip;
+    clip.addRoundedRectangle(inner, 10.0f);
+    g.reduceClipRegion(clip);
+    for (const auto& d : drops)
+    {
+        if (d.bubble)
+        {
+            g.setColour(juce::Colours::white.withAlpha(0.28f));
+            g.drawEllipse(d.x - d.size, d.y - d.size, d.size * 2.0f, d.size * 2.0f, 1.0f);
+            g.setColour(kPink.withAlpha(0.10f));
+            g.fillEllipse(d.x - d.size, d.y - d.size, d.size * 2.0f, d.size * 2.0f);
+        }
+        else
+        {
+            g.setColour(kPink.withAlpha(0.30f * d.life));
+            g.fillEllipse(d.x - d.size * 1.8f, d.y - d.size * 1.8f, d.size * 3.6f, d.size * 3.6f);
+            g.setColour(juce::Colour(226, 140, 255).withAlpha(juce::jmin(1.0f, d.life * 1.5f)));
+            g.fillEllipse(d.x - d.size, d.y - d.size, d.size * 2.0f, d.size * 2.0f);
+        }
+    }
+    g.restoreState();
+
+    // the cup: tilts and pours while you turn knobs
+    const juce::Point<float> lip(inner.getRight() - 120.0f, inner.getY() + 36.0f);
+    const float w = 34.0f, h = 50.0f;
+    const auto rot = juce::AffineTransform::rotation(-tilt * 0.95f, lip.x, lip.y);
+
+    auto makeBody = [&](float dx, float dy)
+    {
+        juce::Path p;
+        p.startNewSubPath(lip.x + dx, lip.y + dy);
+        p.lineTo(lip.x + dx + w, lip.y + dy);
+        p.lineTo(lip.x + dx + w * 0.84f, lip.y + dy + h);
+        p.lineTo(lip.x + dx + w * 0.16f, lip.y + dy + h);
+        p.closeSubPath();
+        p.applyTransform(rot);
+        return p;
+    };
+
+    const auto centre = juce::Point<float>(lip.x + w * 0.5f, lip.y + h * 0.5f).transformedBy(rot);
+    g.setGradientFill(juce::ColourGradient(kPink.withAlpha(0.30f + 0.2f * s), centre.x, centre.y,
+                                           juce::Colours::transparentBlack, centre.x + 46.0f, centre.y, true));
+    g.fillEllipse(centre.x - 46.0f, centre.y - 46.0f, 92.0f, 92.0f);
+
+    // back cup
+    {
+        auto back = makeBody(9.0f, 4.0f);
+        g.setColour(juce::Colour(200, 190, 230).withAlpha(0.55f));
+        g.fillPath(back);
+    }
+
+    // straw
+    {
+        juce::Path st;
+        st.startNewSubPath(juce::Point<float>(lip.x + w * 0.55f, lip.y + 6.0f).transformedBy(rot));
+        st.lineTo(juce::Point<float>(lip.x + w * 0.85f, lip.y - 24.0f).transformedBy(rot));
+        g.setColour(kPink.withAlpha(0.3f));
+        g.strokePath(st, juce::PathStrokeType(5.0f));
+        g.setColour(kPink);
+        g.strokePath(st, juce::PathStrokeType(2.2f));
+    }
+
+    // front cup
+    const auto body = makeBody(0.0f, 0.0f);
+    {
+        const auto p0 = juce::Point<float>(lip.x, lip.y).transformedBy(rot);
+        const auto p1 = juce::Point<float>(lip.x + w, lip.y).transformedBy(rot);
+        g.setGradientFill(juce::ColourGradient(juce::Colour(252, 248, 255), p0.x, p0.y,
+                                               juce::Colour(176, 166, 205), p1.x, p1.y, false));
+        g.fillPath(body);
+    }
+
+    // syrup inside the cup (surface stays level while the cup tilts)
+    {
+        g.saveState();
+        g.reduceClipRegion(body);
+        const float surf = lip.y + (h * 0.18f + h * 0.5f * (1.0f - cupLevel)) * (1.0f - tilt);
+        juce::Path liq;
+        liq.startNewSubPath(lip.x - 60.0f, lip.y + 200.0f);
+        liq.lineTo(lip.x - 60.0f, surf);
+        for (float x = lip.x - 60.0f; x <= lip.x + 100.0f; x += 4.0f)
+            liq.lineTo(x, surf + std::sin(x * 0.3f + fxPhase * 3.0f) * (1.0f + 2.0f * tilt));
+        liq.lineTo(lip.x + 100.0f, lip.y + 200.0f);
+        liq.closeSubPath();
+        g.setGradientFill(juce::ColourGradient(juce::Colour(214, 100, 255), 0.0f, surf,
+                                               juce::Colour(80, 16, 150), 0.0f, surf + 50.0f, false));
+        g.fillPath(liq);
+        g.restoreState();
+    }
+
+    // rim and gloss
+    {
+        const auto r0 = juce::Point<float>(lip.x, lip.y).transformedBy(rot);
+        const auto r1 = juce::Point<float>(lip.x + w, lip.y).transformedBy(rot);
+        g.setColour(juce::Colours::white);
+        g.drawLine(r0.x, r0.y, r1.x, r1.y, 2.4f);
+        const auto g0 = juce::Point<float>(lip.x + w * 0.22f, lip.y + 8.0f).transformedBy(rot);
+        const auto g1 = juce::Point<float>(lip.x + w * 0.30f, lip.y + h - 6.0f).transformedBy(rot);
+        g.setColour(juce::Colours::white.withAlpha(0.45f));
+        g.drawLine(g0.x, g0.y, g1.x, g1.y, 1.2f);
+    }
+
+    // the stream
+    if (s > 0.02f)
+    {
+        const float impactX = lip.x - 24.0f;
+        const float endY = poolY(impactX, inner);
+        juce::Path left, right, centreLine;
+        const int n = 24;
+        std::vector<juce::Point<float>> L, R;
+        for (int i = 0; i <= n; ++i)
+        {
+            const float t = (float) i / (float) n;
+            const float y = lip.y + t * juce::jmax(4.0f, endY - lip.y);
+            const float x = lip.x - 4.0f - 20.0f * t * (2.0f - t);
+            const float wd = (1.5f + 3.5f * s) * (1.0f - 0.35f * t) + 0.9f * std::sin(fxPhase * 9.0f - t * 14.0f);
+            L.push_back({ x - wd, y });
+            R.push_back({ x + wd, y });
+            if (i == 0) centreLine.startNewSubPath(x, y); else centreLine.lineTo(x, y);
+        }
+        juce::Path stream;
+        stream.startNewSubPath(L.front());
+        for (size_t i = 1; i < L.size(); ++i) stream.lineTo(L[i]);
+        for (size_t i = R.size(); i-- > 0;) stream.lineTo(R[i]);
+        stream.closeSubPath();
+
+        g.setColour(kPink.withAlpha(0.16f * s));
+        g.strokePath(centreLine, juce::PathStrokeType(12.0f * s + 4.0f));
+        g.setGradientFill(juce::ColourGradient(juce::Colour(240, 150, 255).withAlpha(0.95f * s), lip.x, lip.y,
+                                               juce::Colour(150, 50, 230).withAlpha(0.95f * s), lip.x, endY, false));
+        g.fillPath(stream);
+        g.setColour(juce::Colours::white.withAlpha(0.5f * s));
+        juce::Path hl;
+        for (size_t i = 0; i < L.size(); ++i)
+        {
+            const auto q = juce::Point<float>(L[i].x + 1.4f, L[i].y);
+            if (i == 0) hl.startNewSubPath(q); else hl.lineTo(q);
+        }
+        g.strokePath(hl, juce::PathStrokeType(1.0f));
     }
 }
 
@@ -614,12 +967,53 @@ void ScreenView::paintComp(juce::Graphics& g, juce::Rectangle<float> a)
 
 void ScreenView::paintDess(juce::Graphics& g, juce::Rectangle<float> a)
 {
-    g.setColour(kDim);
+    const float freq = getP(pDessFreq);
+    auto plot = a.removeFromTop(a.getHeight() - 90.0f);
+    drawGrid(g, plot, 10, 4);
+
+    auto fx = [&](float f) { return plot.getX() + plot.getWidth() * std::log(f / 20.0f) / std::log(1000.0f); };
+
+    // live spectrum of the voice
+    {
+        const double sr = juce::jmax(8000.0, proc.getSampleRateForUi());
+        const int bins = BaradProcessor::kFftSize / 2;
+        juce::Path sp;
+        sp.startNewSubPath(plot.getX(), plot.getBottom());
+        for (int i = 0; i <= (int) plot.getWidth(); i += 2)
+        {
+            const float f0 = 20.0f * std::pow(1000.0f, (float) i / plot.getWidth());
+            const float f1 = 20.0f * std::pow(1000.0f, (float) (i + 2) / plot.getWidth());
+            const int b0 = juce::jlimit(1, bins - 1, (int) (f0 / (float) (sr * 0.5) * (float) bins));
+            const int b1 = juce::jlimit(b0, bins - 1, (int) (f1 / (float) (sr * 0.5) * (float) bins));
+            float m = -120.0f;
+            for (int b = b0; b <= b1; ++b)
+                m = std::max(m, proc.spectrum[(size_t) b].load());
+            const float level = juce::jlimit(0.0f, 1.0f, (m + 100.0f) / 70.0f);
+            sp.lineTo(plot.getX() + (float) i, plot.getBottom() - level * plot.getHeight() * 0.85f);
+        }
+        sp.lineTo(plot.getRight(), plot.getBottom());
+        sp.closeSubPath();
+        g.setColour(kViolet.withAlpha(0.20f));
+        g.fillPath(sp);
+        g.setColour(kViolet.withAlpha(0.6f));
+        g.strokePath(sp, juce::PathStrokeType(1.0f));
+    }
+
+    // the band the de-esser works on
+    const float x0 = fx(freq);
+    g.setColour(kPink.withAlpha(0.16f));
+    g.fillRect(x0, plot.getY(), plot.getRight() - x0, plot.getHeight());
+    g.setColour(kPink);
+    g.drawVerticalLine((int) x0, plot.getY(), plot.getBottom());
     g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
-    g.drawText("REDUCTION", a.removeFromTop(16.0f).toNearestInt(), juce::Justification::centredLeft, false);
-    drawBar(g, a.removeFromTop(22.0f), -uiDess / 12.0f, kPink);
+    g.drawText(formatParam(pDessFreq, freq) + "  and up", juce::Rectangle<int>((int) x0 + 6, (int) plot.getY() + 4, 140, 16),
+               juce::Justification::centredLeft, false);
+
+    g.setColour(kDim);
+    g.drawText("REDUCTION", a.removeFromTop(22.0f).toNearestInt(), juce::Justification::centredLeft, false);
+    drawBar(g, a.removeFromTop(16.0f), -uiDess / 12.0f, kPink);
     g.setColour(kLight);
-    g.setFont(juce::Font(juce::FontOptions(44.0f, juce::Font::bold)));
+    g.setFont(juce::Font(juce::FontOptions(26.0f, juce::Font::bold)));
     g.drawText(juce::String(uiDess, 1) + " dB", a.toNearestInt(), juce::Justification::centred, false);
 }
 
@@ -845,6 +1239,10 @@ BaradEditor::BaradEditor(BaradProcessor& p)
         addChildComponent(*knobs[(size_t) i]);
     }
 
+    listenBtn = std::make_unique<juce::ToggleButton>("LISTEN");
+    listenAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, paramDefs()[pDessListen].id, *listenBtn);
+    addChildComponent(*listenBtn);
+
     const auto& presets = presetList();
     for (int i = 0; i < (int) presets.size(); ++i)
     {
@@ -853,6 +1251,10 @@ BaradEditor::BaradEditor(BaradProcessor& p)
         addChildComponent(*b);
         presetButtons.push_back(std::move(b));
     }
+
+    for (auto& sp : sparks)
+        sp = { 10.0f + hdrRng.nextFloat() * 920.0f, hdrRng.nextFloat() * 64.0f,
+               0.15f + hdrRng.nextFloat() * 0.4f, 1.0f + hdrRng.nextFloat() * 2.2f, hdrRng.nextFloat() * 6.28f };
 
     addAndMakeVisible(screen);
     setPage(PgEq);
@@ -898,6 +1300,7 @@ void BaradEditor::layoutPage()
         return;
     for (auto& k : knobs) if (k) k->setVisible(false);
     for (auto& b : presetButtons) b->setVisible(false);
+    if (listenBtn) listenBtn->setVisible(false);
 
     const juce::Rectangle<int> panel(552, 108, 372, 452);
 
@@ -927,6 +1330,11 @@ void BaradEditor::layoutPage()
         k->setVisible(true);
     }
 
+    if (page == PgDess && listenBtn)
+    {
+        listenBtn->setBounds(panel.getX() + 60, top + ch + 10, panel.getWidth() - 120, 36);
+        listenBtn->setVisible(true);
+    }
 }
 
 void BaradEditor::timerCallback()
@@ -935,6 +1343,17 @@ void BaradEditor::timerCallback()
     {
         const float v = baradProc.outPeak[c].load();
         meterSm[c] = v > meterSm[c] ? v : meterSm[c] * 0.88f + v * 0.12f;
+    }
+    hdrPhase += 0.07f;
+    for (auto& sp : sparks)
+    {
+        sp.y -= sp.v;
+        sp.x += std::sin(hdrPhase + sp.ph) * 0.2f;
+        if (sp.y < -4.0f)
+        {
+            sp.y = 64.0f;
+            sp.x = 10.0f + hdrRng.nextFloat() * ((float) getWidth() - 20.0f);
+        }
     }
     repaint(0, 0, getWidth(), 64);
 }
@@ -946,22 +1365,18 @@ void BaradEditor::buildCache()
     juce::Graphics g(cache);
     g.addTransform(juce::AffineTransform::scale(sc));
 
-    juce::ColourGradient bg(juce::Colour(18, 10, 36), 0.0f, 0.0f,
-                            kBg, (float) getWidth(), (float) getHeight(), false);
+    juce::ColourGradient bg(juce::Colour(46, 18, 84), 470.0f, 230.0f, juce::Colour(5, 3, 11), 0.0f, 0.0f, true);
+    bg.addColour(0.55, juce::Colour(16, 8, 32));
     g.setGradientFill(bg);
     g.fillAll();
 
     // faint grid
-    g.setColour(kViolet.withAlpha(0.04f));
+    g.setColour(kViolet.withAlpha(0.035f));
     for (int x = 0; x < getWidth(); x += 24) g.drawVerticalLine(x, 0.0f, (float) getHeight());
     for (int y = 0; y < getHeight(); y += 24) g.drawHorizontalLine(y, 0.0f, (float) getWidth());
 
     // right panel
-    auto panel = juce::Rectangle<float>(552.0f, 108.0f, 372.0f, 452.0f);
-    g.setColour(kPanel);
-    g.fillRoundedRectangle(panel, 12.0f);
-    g.setColour(kViolet.withAlpha(0.4f));
-    g.drawRoundedRectangle(panel.reduced(0.5f), 12.0f, 1.2f);
+    drawGlassPanel(g, juce::Rectangle<float>(552.0f, 108.0f, 372.0f, 452.0f));
 
     // tab strip
     g.setColour(juce::Colour(14, 9, 28));
@@ -976,38 +1391,63 @@ void BaradEditor::paint(juce::Graphics& g)
         buildCache();
     g.drawImage(cache, getLocalBounds().toFloat());
 
-    // header
-    g.setFont(juce::Font(juce::FontOptions(30.0f, juce::Font::bold)));
-    glowText(g, "BARAD-DUR", juce::Rectangle<int>(20, 8, 260, 40), kViolet, juce::Justification::centredLeft);
+    // header: chrome neon title
+    {
+        juce::GlyphArrangement ga;
+        ga.addLineOfText(juce::Font(juce::FontOptions(32.0f, juce::Font::bold)), "BARAD-DUR", 22.0f, 38.0f);
+        juce::Path tp;
+        ga.createPath(tp);
+        const auto tb = tp.getBounds();
+        g.setColour(kViolet.withAlpha(0.18f));
+        g.strokePath(tp, juce::PathStrokeType(7.0f));
+        g.setColour(kPink.withAlpha(0.22f));
+        g.strokePath(tp, juce::PathStrokeType(3.5f));
+        juce::ColourGradient cg(juce::Colour(255, 246, 255), 0.0f, tb.getY(),
+                                kViolet, 0.0f, tb.getBottom(), false);
+        cg.addColour(0.5, juce::Colour(255, 150, 235));
+        g.setGradientFill(cg);
+        g.fillPath(tp);
+    }
     g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
     g.setColour(kPink);
-    g.drawText("P R O C E S S O R", 22, 44, 200, 14, juce::Justification::centredLeft, false);
+    g.drawText("P R O C E S S O R", 24, 44, 200, 14, juce::Justification::centredLeft, false);
 
     g.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
     g.setColour(kLight);
-    g.drawText("PRESET:  " + presetName, 330, 16, 280, 30, juce::Justification::centred, false);
+    g.drawText("PRESET:  " + presetName, 270, 16, 300, 30, juce::Justification::centred, false);
 
     // out meters
     for (int c = 0; c < 2; ++c)
     {
-        auto r = juce::Rectangle<float>(700.0f, 18.0f + (float) c * 14.0f, 200.0f, 8.0f);
+        auto r = juce::Rectangle<float>(640.0f, 18.0f + (float) c * 14.0f, 190.0f, 8.0f);
         drawBar(g, r, std::pow(juce::jlimit(0.0f, 1.0f, meterSm[c]), 0.5f), kViolet.interpolatedWith(kPink, meterSm[c]));
     }
     g.setFont(juce::Font(juce::FontOptions(10.0f, juce::Font::bold)));
     g.setColour(kDim);
-    g.drawText("OUT", 660, 14, 34, 24, juce::Justification::centredRight, false);
+    g.drawText("OUT", 598, 14, 34, 24, juce::Justification::centredRight, false);
+
+    // rising syrup bubbles in the header
+    for (const auto& sp : sparks)
+    {
+        const float a = 0.12f + 0.30f * (0.5f + 0.5f * std::sin(hdrPhase * 2.0f + sp.ph));
+        const float fade = juce::jlimit(0.0f, 1.0f, sp.y / 14.0f);
+        g.setColour(kPink.withAlpha(a * fade));
+        g.fillEllipse(sp.x - sp.s, sp.y - sp.s, sp.s * 2.0f, sp.s * 2.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.35f * a * fade));
+        g.drawEllipse(sp.x - sp.s - 1.5f, sp.y - sp.s - 1.5f, sp.s * 2.0f + 3.0f, sp.s * 2.0f + 3.0f, 0.8f);
+    }
 
     static const char* hints[NumPages] = {
         "Turn up until the noise between words disappears.",
         "Drag the dots or turn the knobs. The pink hill is your voice live: cut what booms.",
-        "Turn up for a thick, pumped, even voice.",
-        "Turn up until harsh S sounds soften.",
+        "Turn up to squeeze harder: gentle to 15 dB of squeeze. Loudness stays about the same.",
+        "FREQUENCY = where it works (pink area). LISTEN plays only that band.",
         "Turn up for a second voice behind yours.",
         "MIX = amount, RATE = speed of the shimmer.",
         "Turn up for wide, rhythmic echoes.",
         "Turn up for a rich, expensive space around the voice.",
         "Turn up for a glowing tail that blooms after you stop singing.",
-        "Turn up for louder and denser. It never clips.",
+        "Turn down to catch loud peaks. It only squeezes, it never adds loudness.",
         "One knob per effect. SPEED sets how fast Pan, Helicopter and Stutter move.",
         "Pick a starting sound, then adjust to taste."
     };

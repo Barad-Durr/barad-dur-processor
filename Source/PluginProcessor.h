@@ -81,7 +81,7 @@ private:
     EqSet eqNow;
 
     // compressor
-    float cGr = 0.0f;
+    float cGr = 0.0f, cRms = 0.0f, cAvgGr = 0.0f;
 
     // de-esser
     Biquad dessLp[2];

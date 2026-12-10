@@ -97,7 +97,7 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     lastDessFreq = -1.0f;
 
     gEnv = 0.0f; gGain = 1.0f; gOpen = true;
-    cGr = 0.0f;
+    cGr = 0.0f; cRms = 0.0f; cAvgGr = 0.0f;
     envHigh = envFull = 0.0f; dessG = 1.0f;
     crushCount = 0;
     stutWrite = 0; stutStart = 0; stutLen = 1; stutPos = 0; stutWasOn = false;
@@ -192,9 +192,10 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float gAtkC = 1.0f - std::exp(-1.0f / (0.001f * fs));
     const float gRelC = 1.0f - std::exp(-1.0f / (std::max(1.0f, tgt(pGateRel)) * 0.001f * fs));
 
-    const float cThr = tgt(pCompThr);
+    const float cAmt = tgt(pCompress);
     const float cRatio = std::max(1.0f, tgt(pRatio));
-    const float cMake = tgt(pMakeup);
+    const float cRmsK = 1.0f / (0.4f * fs);
+    const float cAvgK = 1.0f / (1.0f * fs);
     const float cAtk = std::exp(-1.0f / (std::max(0.05f, tgt(pAttack)) * 0.001f * fs));
     const float cRel = std::exp(-1.0f / (std::max(1.0f, tgt(pRelease)) * 0.001f * fs));
 
@@ -208,8 +209,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         verb.setBlock(tgt(pVerbDecay), 0.3f + 0.65f * metal,
                       tgt(pVerbSize) * (1.15f - 0.7f * metal),
                       (1.0f - metal) * 0.0006f * fs, 0.5f / fs);
-        ghostFdn.setBlock(tgt(pGhostLen), 0.25f + 0.7f * tgt(pGhostBright), 2.6f,
-                          0.0012f * fs, 0.3f / fs);
+        ghostFdn.setBlock(tgt(pGhostLen), 0.25f + 0.7f * tgt(pGhostBright), 2.0f,
+                          0.0005f * fs, 0.3f / fs);
     }
 
     const int stutSize = (int) stutBuf[0].size();
@@ -296,10 +297,16 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         }
 
         // ---- 3. compressor (stereo linked) ----
+        // The threshold follows the voice level, so the COMPRESS knob always means the same amount of
+        // squeeze: low = gentle, high = 10-15 dB of gain reduction. Loudness is mostly kept the same.
+        if (cAmt > 0.001f)
         {
             const float lvl = std::max(std::abs(x[0]), std::abs(x[1]));
             const float lvlDb = 20.0f * std::log10(std::max(lvl, 1.0e-6f));
-            const float over = lvlDb - cThr;
+            cRms += (lvl * lvl - cRms) * cRmsK;
+            const float rmsDb = 10.0f * std::log10(std::max(cRms, 1.0e-9f));
+            const float thr = std::max(rmsDb, -60.0f) + 6.0f - 22.0f * cAmt;
+            const float over = lvlDb - thr;
             float grT = 0.0f;
             if (2.0f * over < -6.0f)
                 grT = 0.0f;
@@ -312,16 +319,21 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
                 grT = (1.0f / cRatio - 1.0f) * over;
 
             cGr = grT + (grT < cGr ? cAtk : cRel) * (cGr - grT);
+            cAvgGr += (cGr - cAvgGr) * cAvgK;
             minComp = std::min(minComp, cGr);
 
-            const float g = dbToLin(cGr + cMake);
-            const float m = pv[pCompMix];
+            const float g = dbToLin(cGr - 0.75f * cAvgGr);
             for (int ch = 0; ch < 2; ++ch)
-                x[ch] = x[ch] * (1.0f - m) + x[ch] * g * m;
+                x[ch] *= g;
+        }
+        else
+        {
+            cGr = 0.0f;
         }
 
         // ---- 4. de-esser ----
-        if (pv[pDessAmt] > 0.001f)
+        const bool listenOn = tgt(pDessListen) > 0.5f;
+        if (pv[pDessAmt] > 0.001f || listenOn)
         {
             float low[2], high[2];
             for (int ch = 0; ch < 2; ++ch)
@@ -339,7 +351,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             dessG += (tg - dessG) * (tg < dessG ? 0.1f : 0.01f);
             minDess = std::min(minDess, dessG);
             for (int ch = 0; ch < 2; ++ch)
-                x[ch] = low[ch] + high[ch] * dessG;
+                x[ch] = listenOn ? high[ch] : low[ch] + high[ch] * dessG;
         }
         else
         {
@@ -571,7 +583,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         // ---- dry / wet, output level, limiter ----
         const float mixV = pv[pMix];
         const float outGain = dbToLin(pv[pOut]);
-        const float push = dbToLin(pv[pLimGain]);
+        const float push = 1.0f;
         float y[2] = { (dryL * (1.0f - mixV) + x[0] * mixV) * outGain * push,
                        (dryR * (1.0f - mixV) + x[1] * mixV) * outGain * push };
 
