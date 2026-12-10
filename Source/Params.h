@@ -135,7 +135,7 @@ inline bool isInternal(int i)
     {
         case pIn: case pTone: case pSpace: case pAirMacro: case pOut: case pMix:
         case pGateRel:
-        case pCompThr: case pRatio: case pAttack: case pRelease: case pMakeup: case pCompMix:
+        case pCompThr: case pRatio: case pAttack: case pRelease: case pCompMix:
         case pRate: case pCrushMix: case pStut:
         case pFlgRate: case pFlgDepth: case pFlgFb:
         case pDblWidth: case pDblDet: case pChDepth:
@@ -162,7 +162,6 @@ inline void deriveParams(float* v)
     v[pCompThr] = -18.0f - 22.0f * a;
     v[pRatio] = 1.0f + 9.0f * a;
     v[pAttack] = 5.0f;  v[pRelease] = 110.0f;
-    v[pMakeup] = 0.0f;
     v[pCompMix] = 1.0f;
     v[pStut] = 0.0f;
 
@@ -172,8 +171,8 @@ inline void deriveParams(float* v)
     v[pDblWidth] = 0.9f;  v[pDblDet] = 0.45f;
     v[pChDepth] = 0.55f;
     v[pDlyTime] = 340.0f; v[pDlyFb] = 0.32f;     v[pDlyTone] = 0.55f;  v[pPing] = 1.0f;
-    v[pVerbDecay] = 3.2f; v[pVerbSize] = 1.0f;   v[pVerbBloom] = 0.6f;
-    v[pVerbPre] = 30.0f;  v[pVerbMetal] = 0.9f;
+    v[pVerbDecay] = 3.0f; v[pVerbSize] = 1.0f;   v[pVerbBloom] = 0.7f;
+    v[pVerbPre] = 40.0f;  v[pVerbMetal] = 0.45f;
     v[pGhostLen] = 7.0f;  v[pGhostBright] = 0.85f; v[pGhostRise] = 0.5f;
     v[pLimCeil] = std::min(-0.3f, v[pLimGain]);  v[pLimRel] = 80.0f;
 }

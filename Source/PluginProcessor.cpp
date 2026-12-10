@@ -305,7 +305,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             const float lvlDb = 20.0f * std::log10(std::max(lvl, 1.0e-6f));
             cRms += (lvl * lvl - cRms) * cRmsK;
             const float rmsDb = 10.0f * std::log10(std::max(cRms, 1.0e-9f));
-            const float thr = std::max(rmsDb, -60.0f) + 6.0f - 22.0f * cAmt;
+            const float thr = std::max(rmsDb, -60.0f) + 6.0f - 24.0f * cAmt;
             const float over = lvlDb - thr;
             float grT = 0.0f;
             if (2.0f * over < -6.0f)
@@ -322,13 +322,18 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             cAvgGr += (cGr - cAvgGr) * cAvgK;
             minComp = std::min(minComp, cGr);
 
-            const float g = dbToLin(cGr - 0.75f * cAvgGr);
+            const float g = dbToLin(cGr - cAvgGr);
             for (int ch = 0; ch < 2; ++ch)
                 x[ch] *= g;
         }
         else
         {
             cGr = 0.0f;
+        }
+        {
+            const float mk = dbToLin(tgt(pMakeup));
+            x[0] *= mk;
+            x[1] *= mk;
         }
 
         // ---- 4. de-esser ----
