@@ -9,7 +9,7 @@
 
 enum PageId
 {
-    PgHome, PgTune, PgGate, PgEq, PgComp, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx, PgPresets,
+    PgHome, PgTune, PgGate, PgEq, PgComp, PgSat, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx, PgPresets,
     NumPages
 };
 
@@ -70,6 +70,7 @@ private:
     void paintGate(juce::Graphics&, juce::Rectangle<float>);
     void paintEq(juce::Graphics&, juce::Rectangle<float>);
     void paintComp(juce::Graphics&, juce::Rectangle<float>);
+    void paintSat(juce::Graphics&, juce::Rectangle<float>);
     void paintDess(juce::Graphics&, juce::Rectangle<float>);
     void paintDrive(juce::Graphics&, juce::Rectangle<float>);
     void paintCrush(juce::Graphics&, juce::Rectangle<float>);
@@ -96,6 +97,7 @@ private:
     int dragDot = -1;
 
     float uiIn = 0.0f, uiOut[2] = { 0.0f, 0.0f };
+    float uiPhase = 0.0f;
     float uiComp = 0.0f, uiDess = 0.0f, uiLim = 0.0f;
     float tuneCenter = 60.0f;
 

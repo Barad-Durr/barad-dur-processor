@@ -88,6 +88,12 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (int ch = 0; ch < 2; ++ch)
         mixDly[ch].prepare(tune.latency() + 16);
     punchFast = punchSlow = 0.0f;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        satPre[ch].reset(); satFat[ch].reset(); satDePre[ch].reset(); satDeFat[ch].reset(); satPost[ch].reset();
+        satPrev[ch] = satDcX[ch] = satDcY[ch] = 0.0f;
+    }
+    satLastAmt = -1.0f;
     verb.prepare(sr, 1.8f);
     ghostFdn.prepare(sr, 3.2f);
 
@@ -222,6 +228,22 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float pfA = 1.0f - std::exp(-1.0f / (0.001f * fs)), pfR = 1.0f - std::exp(-1.0f / (0.03f * fs));
     const float psA = 1.0f - std::exp(-1.0f / (0.02f * fs)), psR = 1.0f - std::exp(-1.0f / (0.15f * fs));
     const float latF = (float) tune.latency();
+
+    const float satAmt = tgt(pSat);
+    const float satTrim = dbToLin(-1.2f * satAmt);
+    if (satAmt > 0.002f && std::abs(satAmt - satLastAmt) > 0.003f)
+    {
+        satLastAmt = satAmt;
+        const double tilt = 8.0 * satAmt, fat = 4.0 * satAmt;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            satPre[ch].c   = dsp_util::makeHighShelf(fs, 3500.0, tilt);
+            satDePre[ch].c = dsp_util::makeHighShelf(fs, 3500.0, -tilt * 0.85);
+            satFat[ch].c   = dsp_util::makePeak(fs, 140.0, fat, 0.7);
+            satDeFat[ch].c = dsp_util::makePeak(fs, 140.0, -fat * 0.8, 0.7);
+            satPost[ch].c  = dsp_util::makeHighShelf(fs, 7000.0, 2.0 * satAmt);
+        }
+    }
 
     TuneSettings ts;
     ts.retune = tgt(pTuneRetune);
@@ -368,6 +390,35 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             const float mk = dbToLin(tgt(pMakeup));
             x[0] *= mk;
             x[1] *= mk;
+        }
+
+        // ---- 3b. saturation: tube-style harmonics, extra top and body ----
+        // The voice is tilted (more top and low-mid) before a soft asymmetric curve, so the curve makes
+        // harmonics mostly up high and in the body. The tilt is taken back afterwards, so you keep the
+        // tone of the voice and only get the added shine and weight.
+        if (satAmt > 0.002f)
+        {
+            const float k = 1.0f + 7.0f * satAmt * satAmt + 2.0f * satAmt;
+            const float bias = 0.3f * satAmt;
+            const float tb = std::tanh(bias);
+            const float norm = 1.0f / (k * (1.0f - tb * tb));
+            const float wet = std::min(1.0f, satAmt * 1.6f);
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                const float in = x[ch];
+                const float u = satFat[ch].process(satPre[ch].process(in));
+                const float mid = 0.5f * (satPrev[ch] + u);
+                satPrev[ch] = u;
+                const float s1 = (std::tanh(k * mid + bias) - tb) * norm;
+                const float s2 = (std::tanh(k * u + bias) - tb) * norm;
+                float y = 0.5f * (s1 + s2);
+                y = satDeFat[ch].process(satDePre[ch].process(y));
+                y = satPost[ch].process(y);
+                const float dcOut = y - satDcX[ch] + 0.9985f * satDcY[ch];
+                satDcX[ch] = y;
+                satDcY[ch] = dcOut;
+                x[ch] = (in + (dcOut - in) * wet) * satTrim;
+            }
         }
 
         // ---- 4. de-esser ----

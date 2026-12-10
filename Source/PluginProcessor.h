@@ -90,6 +90,11 @@ private:
     float punchFast = 0.0f, punchSlow = 0.0f;
     DelayBuf mixDly[2];
 
+    // saturation (warm tube/transformer style with extra top and body)
+    Biquad satPre[2], satFat[2], satDePre[2], satDeFat[2], satPost[2];
+    float satPrev[2] = { 0.0f, 0.0f }, satDcX[2] = { 0.0f, 0.0f }, satDcY[2] = { 0.0f, 0.0f };
+    float satLastAmt = -1.0f;
+
     // de-esser
     Biquad dessLp[2];
     float lastDessFreq = -1.0f;

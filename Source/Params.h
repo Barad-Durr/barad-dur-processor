@@ -22,7 +22,7 @@ enum ParamIndex
     pLimCeil, pLimGain, pLimRel,
     pHeli, pStut, pPing,
     pTuneRetune, pTuneAmt, pTuneKey, pTuneScale, pTuneHuman, pTuneFlex, pTuneFormant, pTuneTrans,
-    pDblTime, pPunch,
+    pDblTime, pPunch, pSat,
     NumParams
 };
 
@@ -124,7 +124,8 @@ inline const ParamDef* paramDefs()
         { "tuneFormant",  "FORMANT",    -12.0f, 12.0f,   0.0f,  1.0f, "st", 1, false },
         { "tuneTrans",    "TRANSPOSE",  -12.0f, 12.0f,   0.0f,  1.0f, "st", 1, false },
         { "dblTime",      "TIMING",       5.0f, 50.0f,  21.0f,  1.0f, "ms", 1, false },
-        { "punch",        "PUNCH",        0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false }
+        { "punch",        "PUNCH",        0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
+        { "saturate",     "SATURATE",     0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false }
     };
     return defs;
 }
