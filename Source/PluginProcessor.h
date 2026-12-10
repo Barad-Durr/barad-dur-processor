@@ -7,6 +7,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "Params.h"
 #include "Dsp.h"
+#include "Tune.h"
 
 class BaradProcessor : public juce::AudioProcessor
 {
@@ -42,6 +43,8 @@ public:
     juce::AudioProcessorValueTreeState apvts;
 
     double getSampleRateForUi() const { return sr; }
+
+    TuneEngine tune;     // pitch correction; its history is drawn on the TUNE screen
 
     // ---- live data for the editor (written by the audio thread, read by the UI) ----
     std::atomic<float> outPeak[2] { { 0.0f }, { 0.0f } };
@@ -82,6 +85,10 @@ private:
 
     // compressor
     float cGr = 0.0f, cRms = 0.0f, cAvgGr = 0.0f;
+
+    // punch (transient shaper) and the delayed dry signal for the MIX knob
+    float punchFast = 0.0f, punchSlow = 0.0f;
+    DelayBuf mixDly[2];
 
     // de-esser
     Biquad dessLp[2];

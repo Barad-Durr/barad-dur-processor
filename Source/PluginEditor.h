@@ -9,7 +9,7 @@
 
 enum PageId
 {
-    PgGate, PgEq, PgComp, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx, PgPresets,
+    PgHome, PgTune, PgGate, PgEq, PgComp, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx, PgPresets,
     NumPages
 };
 
@@ -35,8 +35,12 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
+    void setCompact(bool c) { compact = c; resized(); repaint(); }
+
     int index;
     juce::Slider slider;
+    bool compact = false;
+    juce::String labelOverride;
 
 private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
@@ -62,6 +66,7 @@ private:
     void setP(int index, float value);
 
     void paintHome(juce::Graphics&, juce::Rectangle<float>);
+    void paintTune(juce::Graphics&, juce::Rectangle<float>);
     void paintGate(juce::Graphics&, juce::Rectangle<float>);
     void paintEq(juce::Graphics&, juce::Rectangle<float>);
     void paintComp(juce::Graphics&, juce::Rectangle<float>);
@@ -92,6 +97,7 @@ private:
 
     float uiIn = 0.0f, uiOut[2] = { 0.0f, 0.0f };
     float uiComp = 0.0f, uiDess = 0.0f, uiLim = 0.0f;
+    float tuneCenter = 60.0f;
 
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenView)
@@ -119,6 +125,10 @@ private:
 
     std::vector<std::unique_ptr<juce::TextButton>> tabs;
     std::vector<std::unique_ptr<juce::TextButton>> presetButtons;
+    std::vector<std::unique_ptr<juce::TextButton>> keyBtns;      // TUNE page: 12 keys
+    std::vector<std::unique_ptr<juce::TextButton>> scaleBtns;    // TUNE page: 7 scales
+    void setParamValue(int index, float value);
+    std::unique_ptr<KnobControl> homeTune;      // HOME page: a second TUNE knob (same setting as the TUNE page AMOUNT)
     std::unique_ptr<juce::ToggleButton> listenBtn;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> listenAtt;
     std::vector<std::unique_ptr<KnobControl>> knobs;      // one slot per parameter (empty for switches)
@@ -126,7 +136,7 @@ private:
     ScreenView screen;
 
     juce::Image cache;
-    int page = PgEq;
+    int page = PgHome;
     juce::String presetName { "INIT" };
     float meterSm[2] = { 0.0f, 0.0f };
 
@@ -144,7 +154,7 @@ private:
     float rippleAmp = 0.0f, cupLevel = 1.0f;
     juce::Random fxRng;
 
-    static juce::Rectangle<float> trough() { return { 10.0f, 570.0f, 920.0f, 70.0f }; }
+    static juce::Rectangle<float> trough() { return { 10.0f, 584.0f, 920.0f, 66.0f }; }
     void updateFx();
     float poolY(float x, juce::Rectangle<float> inner, float phaseShift) const;
     void paintBar(juce::Graphics&);

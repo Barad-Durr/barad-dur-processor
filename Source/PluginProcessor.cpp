@@ -83,6 +83,11 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         dlyLp[ch] = 0.0f;
     }
     dblBuf.prepare((int) (fs * 0.1f) + 8);
+    tune.prepare(sr);
+    setLatencySamples(tune.latency());
+    for (int ch = 0; ch < 2; ++ch)
+        mixDly[ch].prepare(tune.latency() + 16);
+    punchFast = punchSlow = 0.0f;
     verb.prepare(sr, 1.8f);
     ghostFdn.prepare(sr, 3.2f);
 
@@ -158,7 +163,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         const float vals[6] = { tgt(pLowCut),
                                 tgt(pBody) - (tone - 0.5f) * 6.0f,
                                 tgt(pPres) + (tone - 0.5f) * 8.0f,
-                                tgt(pAir) + (tone - 0.5f) * 4.0f,
+                                tgt(pAir) + (tone - 0.5f) * 4.0f + (tgt(pAirMacro) - 0.5f) * 12.0f,
                                 tgt(pMudF), tgt(pPresF) };
         bool changed = false;
         for (int k = 0; k < 6; ++k)
@@ -212,6 +217,21 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     }
 
     const int stutSize = (int) stutBuf[0].size();
+
+    const float punchAmt = (tgt(pPunch) - 0.5f) * 2.0f;
+    const float pfA = 1.0f - std::exp(-1.0f / (0.001f * fs)), pfR = 1.0f - std::exp(-1.0f / (0.03f * fs));
+    const float psA = 1.0f - std::exp(-1.0f / (0.02f * fs)), psR = 1.0f - std::exp(-1.0f / (0.15f * fs));
+    const float latF = (float) tune.latency();
+
+    TuneSettings ts;
+    ts.retune = tgt(pTuneRetune);
+    ts.amount = tgt(pTuneAmt);
+    ts.key = (int) std::lround(tgt(pTuneKey));
+    ts.scale = (int) std::lround(tgt(pTuneScale));
+    ts.humanize = tgt(pTuneHuman);
+    ts.flex = tgt(pTuneFlex);
+    ts.formantSt = tgt(pTuneFormant);
+    ts.transSt = tgt(pTuneTrans);
 
     const float* dry[2] = { dryBuf.getReadPointer(0), dryBuf.getReadPointer(1) };
     float* io[2] = { buffer.getWritePointer(0), buffer.getWritePointer(1) };
@@ -283,6 +303,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             gGain = 1.0f;
         }
 
+        // ---- 1b. pitch correction (adds a fixed delay, which the host is told about) ----
+        tune.process(x[0], x[1], ts);
+
         // ---- 2. equalizer ----
         for (int ch = 0; ch < 2; ++ch)
         {
@@ -292,6 +315,18 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (eqNow.presOn) v = eqPres[ch].process(v);
             if (eqNow.airOn)  v = eqAir[ch].process(v);
             x[ch] = v;
+        }
+
+        // ---- 2b. punch: more or less attack on the front of every word ----
+        if (std::abs(punchAmt) > 0.02f)
+        {
+            const float lv = std::max(std::abs(x[0]), std::abs(x[1]));
+            punchFast += (lv - punchFast) * (lv > punchFast ? pfA : pfR);
+            punchSlow += (lv - punchSlow) * (lv > punchSlow ? psA : psR);
+            const float tr = juce::jlimit(0.0f, 1.0f, (punchFast - punchSlow) / (punchSlow + 1.0e-4f));
+            const float pg = dbToLin(punchAmt * 6.0f * tr);
+            x[0] *= pg;
+            x[1] *= pg;
         }
 
         // ---- 3. compressor (stereo linked) ----
@@ -497,8 +532,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             dblBuf.push(mid);
             const float det = pv[pDblDet];
             const float md = (0.3f + 2.2f * det) * 0.0015f;
-            const float v1 = dblBuf.read((0.021f + md * std::sin(kTwoPi * dblPh1)) * fs);
-            const float v2 = dblBuf.read((0.031f + md * std::sin(kTwoPi * dblPh2)) * fs);
+            const float t1 = pv[pDblTime] * 0.001f;
+            const float v1 = dblBuf.read((t1 + md * std::sin(kTwoPi * dblPh1)) * fs);
+            const float v2 = dblBuf.read((t1 * 1.48f + md * std::sin(kTwoPi * dblPh2)) * fs);
             const float w = pv[pDblWidth];
             const float vL = v1 * (0.5f + 0.5f * w) + v2 * (0.5f - 0.5f * w);
             const float vR = v2 * (0.5f + 0.5f * w) + v1 * (0.5f - 0.5f * w);
@@ -588,8 +624,12 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         const float mixV = pv[pMix];
         const float outGain = dbToLin(pv[pOut]);
         const float push = 1.0f;
-        float y[2] = { (dryL * (1.0f - mixV) + x[0] * mixV) * outGain * push,
-                       (dryR * (1.0f - mixV) + x[1] * mixV) * outGain * push };
+        mixDly[0].push(dryL);
+        mixDly[1].push(dryR);
+        const float dryDL = mixDly[0].read(latF + 1.0f);
+        const float dryDR = mixDly[1].read(latF + 1.0f);
+        float y[2] = { (dryDL * (1.0f - mixV) + x[0] * mixV) * outGain * push,
+                       (dryDR * (1.0f - mixV) + x[1] * mixV) * outGain * push };
 
         const float pk = std::max(std::abs(y[0]), std::abs(y[1]));
         const float tgl = pk > limCeil ? limCeil / pk : 1.0f;
