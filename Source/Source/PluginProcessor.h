@@ -1,0 +1,152 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <vector>
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_dsp/juce_dsp.h>
+#include "Params.h"
+#include "Dsp.h"
+
+class BaradProcessor : public juce::AudioProcessor
+{
+public:
+    BaradProcessor();
+    ~BaradProcessor() override = default;
+
+    void prepareToPlay(double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+    void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "Barad-Dur Processor"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 14.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override { return {}; }
+    void changeProgramName(int, const juce::String&) override {}
+
+    void getStateInformation(juce::MemoryBlock& destData) override;
+    void setStateInformation(const void* data, int sizeInBytes) override;
+
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    juce::AudioProcessorValueTreeState apvts;
+
+    double getSampleRateForUi() const { return sr; }
+
+    // ---- live data for the editor (written by the audio thread, read by the UI) ----
+    std::atomic<float> outPeak[2] { { 0.0f }, { 0.0f } };
+    std::atomic<float> inPeak { 0.0f };
+    std::atomic<float> compGR { 0.0f };      // dB, <= 0
+    std::atomic<float> dessGR { 0.0f };      // dB, <= 0
+    std::atomic<float> limGR { 0.0f };       // dB, <= 0
+    std::atomic<float> gateOpen { 1.0f };    // 1 = open
+    std::atomic<float> ghostSwell { 1.0f };
+
+    static constexpr int kHist = 128;
+    static constexpr int kScope = 512;
+    std::array<std::atomic<float>, kHist> histPeak {};
+    std::atomic<int> histPos { 0 };
+    std::array<std::atomic<float>, kScope> scopeL {};
+    std::array<std::atomic<float>, kScope> scopeR {};
+    std::atomic<int> scopePos { 0 };
+
+    // live spectrum of the incoming voice (dB, one value per FFT bin), for the EQ screen
+    static constexpr int kFftOrder = 11;
+    static constexpr int kFftSize = 1 << kFftOrder;
+    std::array<std::atomic<float>, kFftSize / 2> spectrum {};
+
+private:
+    double sr = 44100.0;
+
+    std::array<std::atomic<float>*, NumParams> raw {};
+    std::array<juce::SmoothedValue<float>, NumParams> sm;
+
+    // gate
+    float gEnv = 0.0f, gGain = 1.0f;
+    bool gOpen = true;
+
+    // eq (per channel)
+    Biquad eqHp[2], eqMud[2], eqPres[2], eqAir[2];
+    float lastEq[6] = { -999.0f, -999.0f, -999.0f, -999.0f, -999.0f, -999.0f };
+    EqSet eqNow;
+
+    // compressor
+    float cGr = 0.0f, cRms = 0.0f, cAvgGr = 0.0f;
+
+    // de-esser
+    Biquad dessLp[2];
+    float lastDessFreq = -1.0f;
+    float envHigh = 0.0f, envFull = 0.0f, dessG = 1.0f;
+
+    // crusher
+    float held[2] = { 0.0f, 0.0f };
+    int crushCount = 0;
+
+    // underwater
+    juce::dsp::StateVariableTPTFilter<float> uwFilter;
+    float uwPhase = 0.0f;
+
+    // flanger
+    DelayBuf flgBuf[2];
+    float flgPhase = 0.0f;
+
+    // helicopter / stutter
+    float helPhase = 0.0f;
+    std::vector<float> stutBuf[2];
+    int stutWrite = 0, stutStart = 0, stutLen = 1, stutPos = 0;
+    bool stutWasOn = false;
+
+    // pan
+    float panPhase = 0.0f;
+
+    // double / chorus
+    DelayBuf dblBuf;
+    float dblPh1 = 0.0f, dblPh2 = 0.37f;
+    DelayBuf chBuf[2];
+    float chPhase = 0.0f;
+
+    // delay
+    DelayBuf dlyBuf[2];
+    float dlyLp[2] = { 0.0f, 0.0f };
+    float dlyTimeSm = 0.0f;
+
+    // reverb + ghost
+    DelayBuf verbPre[2];
+    Allpass verbAp1[2], verbAp2[2];
+    FDN8 verb, ghostFdn;
+    float ghoHp = 0.0f;
+
+    // envelopes
+    float env = 0.0f, relCoef = 0.999f;
+    float envG = 0.0f;
+
+    // limiter
+    float limG = 1.0f;
+
+    // meters
+    int scopeCount = 0, histCount = 0;
+    float histMax = 0.0f;
+
+    void loadEffective(float* v) const;
+
+    juce::dsp::FFT fft { kFftOrder };
+    juce::dsp::WindowingFunction<float> window { (size_t) kFftSize, juce::dsp::WindowingFunction<float>::hann };
+    std::array<float, kFftSize> fftFifo {};
+    std::array<float, kFftSize * 2> fftData {};
+    std::array<float, kFftSize / 2> specSm {};
+    int fftPos = 0;
+
+    juce::AudioBuffer<float> dryBuf;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BaradProcessor)
+};
