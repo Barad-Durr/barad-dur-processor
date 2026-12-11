@@ -13,7 +13,7 @@ struct HeavyDrive
 {
     double sr = 44100.0;
     Biquad up[2][2], dn[2][2];
-    float hpS[2] = { 0.0f, 0.0f }, lpS[2] = { 0.0f, 0.0f }, dcS[2] = { 0.0f, 0.0f };
+    float hpS[2] = { 0.0f, 0.0f }, lpS[2] = { 0.0f, 0.0f }, dcS[2] = { 0.0f, 0.0f }, emS[2] = { 0.0f, 0.0f }, hiS[2] = { 0.0f, 0.0f };
 
     void prepare(double sampleRate)
     {
@@ -34,7 +34,7 @@ struct HeavyDrive
         for (int c = 0; c < 2; ++c)
         {
             up[c][0].reset(); up[c][1].reset(); dn[c][0].reset(); dn[c][1].reset();
-            hpS[c] = lpS[c] = dcS[c] = 0.0f;
+            hpS[c] = lpS[c] = dcS[c] = emS[c] = hiS[c] = 0.0f;
         }
     }
 
@@ -46,11 +46,15 @@ struct HeavyDrive
         const float bias = 0.22f * dst;
         const float tightHz = 50.0f + 200.0f * dst;
         const float hpA = 1.0f - std::exp(-6.2831853f * tightHz / fs);
-        const float lpA = 1.0f - std::exp(-6.2831853f * (11000.0f - 6000.0f * dst) / (fs * 2.0f));
+        const float lpA = 1.0f - std::exp(-6.2831853f * (17000.0f - 2000.0f * dst) / (fs * 2.0f));
         const float stage2 = 1.0f + 2.5f * dst;
 
         hpS[c] += hpA * (v - hpS[c]);
-        const float pre = v - hpS[c] * dst;                              // more tightening as the drive goes up
+        // pre-emphasis: the top is pushed harder into the clipper, so the distortion gets brighter instead of darker
+        const float emA = 1.0f - std::exp(-6.2831853f * 2200.0f / fs);
+        emS[c] += emA * (v - emS[c]);
+        const float emph = (v - emS[c]) * (1.6f * std::sqrt(dst));
+        const float pre = v - hpS[c] * dst + emph;                       // more tightening as the drive goes up
 
         float out = 0.0f;
         for (int k = 0; k < 2; ++k)
@@ -63,6 +67,10 @@ struct HeavyDrive
             if (k == 0) out = r;
         }
         dcS[c] += 0.0008f * (out - dcS[c]);
-        return out - dcS[c];
+        out -= dcS[c];
+        // bite: a little of the distorted top is added back on top (it is what makes it sound expensive, not dull)
+        const float hiA = 1.0f - std::exp(-6.2831853f * 3500.0f / fs);
+        hiS[c] += hiA * (out - hiS[c]);
+        return out + (out - hiS[c]) * (0.9f * std::sqrt(dst));
     }
 };

@@ -39,12 +39,10 @@ public:
         fs = (float) sampleRate;
         dec = std::max(1, (int) std::lround(fs / 24000.0f));
         minPeriod = std::max(8, (int) (fs / 900.0f));
-        maxPeriod = std::max(minPeriod + 16, (int) (fs / 75.0f));
-        H = std::max(64, (int) std::lround(0.012f * fs));
-        H += H & 1;
-        maxW = std::max(16, (int) (0.3f * (float) maxPeriod) + 8);
-        kLat = maxPeriod + maxW + (int) std::ceil(2.0f * (float) H * kMaxRatio) + 32;
+        live = false;
+        setDims();
 
+        // the buffers are made for the larger (normal) mode, the LIVE mode only uses less of them
         int size = 1;
         while (size < 2 * kLat + 4 * H)
             size <<= 1;
@@ -54,22 +52,46 @@ public:
         inM.assign((size_t) size, 0.0f);
         xl.assign((size_t) size, 0.0f);
         ola.assign((size_t) size, 0.0f);
-
-        win.assign((size_t) (2 * H), 0.0f);
-        for (int j = 0; j < 2 * H; ++j)
-            win[(size_t) j] = 0.5f - 0.5f * std::cos(6.28318531f * (float) j / (float) (2 * H));
-        tmpl.assign((size_t) (H / 2 + 2), 0.0f);
-        scoreBuf.assign((size_t) (2 * maxW + 8), 0.0f);
-
         decBuf.assign(4096, 0.0f);
-        tmp.assign((size_t) (kN + maxPeriod / dec + 16), 0.0f);
-        dn.assign((size_t) (maxPeriod / dec + 16), 1.0f);
+        setArrays();
 
         lpA = 1.0f - std::exp(-6.28318531f * 1200.0f / fs);
         reset();
     }
 
     int latency() const { return kLat; }
+
+    // LIVE (for recording): shorter windows and a higher lowest pitch = about half the delay, a little less smooth.
+    // Only uses memory that prepare() already made, so it is safe to call while playing.
+    void setLive(bool on)
+    {
+        if (on == live)
+            return;
+        live = on;
+        setDims();
+        setArrays();
+        reset();
+    }
+
+    void setDims()
+    {
+        maxPeriod = std::max(minPeriod + 16, (int) (fs / (live ? 110.0f : 75.0f)));
+        H = std::max(64, (int) std::lround((live ? 0.0045f : 0.012f) * fs));
+        H += H & 1;
+        maxW = std::max(16, (int) (0.3f * (float) maxPeriod) + 8);
+        kLat = maxPeriod + maxW + (int) std::ceil(2.0f * (float) H * kMaxRatio) + 32;
+    }
+
+    void setArrays()
+    {
+        win.assign((size_t) (2 * H), 0.0f);
+        for (int j = 0; j < 2 * H; ++j)
+            win[(size_t) j] = 0.5f - 0.5f * std::cos(6.28318531f * (float) j / (float) (2 * H));
+        tmpl.assign((size_t) (H / 2 + 2), 0.0f);
+        scoreBuf.assign((size_t) (2 * maxW + 8), 0.0f);
+        tmp.assign((size_t) (kN + maxPeriod / dec + 16), 0.0f);
+        dn.assign((size_t) (maxPeriod / dec + 16), 1.0f);
+    }
 
     void reset()
     {
@@ -152,6 +174,7 @@ private:
     struct Info { long long tc = 0; bool voiced = false; float shift = 0.0f; float period = 240.0f; };
 
     float fs = 48000.0f;
+    bool live = false;
     int dec = 2, minPeriod = 53, maxPeriod = 640, kLat = 2400, mask = 16383, H = 576, maxW = 200;
 
     std::vector<float> inL, inR, inM, xl, ola, win, tmpl, decBuf, tmp, dn;
@@ -352,12 +375,12 @@ private:
             const float dev = (float) target - midi;
             const float devFlex = dev - std::max(-tol, std::min(tol, dev));
             // a stronger feel: the AMOUNT knob reaches nearly full correction well before the end
-            const float amtEff = 1.0f - std::pow(1.0f - std::max(0.0f, std::min(1.0f, s.amount)), 1.9f);
+            const float amtEff = 1.0f - std::pow(1.0f - std::max(0.0f, std::min(1.0f, s.amount)), 2.5f);
             const float wanted = devFlex * amtEff;
 
             // SPEED: left = slow and natural (about 60 ms), the middle already follows the vibrato, right = instant
             float tauRet = (1.0f - s.retune);
-            tauRet = tauRet * tauRet * tauRet * 0.06f + s.humanize * 0.15f;
+            tauRet = tauRet * tauRet * tauRet * 0.048f + s.humanize * 0.15f;
             const float dt = (float) kHop / fs;
             const float alpha = tauRet < 1.0e-4f ? 1.0f : 1.0f - std::exp(-dt / tauRet);
 

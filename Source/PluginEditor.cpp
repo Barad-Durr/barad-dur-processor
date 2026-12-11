@@ -12,7 +12,7 @@ namespace
     const juce::Colour kDim     (130, 112, 170);
 
     const char* const kTabNames[NumPages] = {
-        "HOME", "TUNE", "GATE", "EQ", "COMP", "SATURATE", "DE-ESS", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMIT", "SFX"
+        "HOME", "TUNE", "PITCH", "GATE", "EQ", "COMP", "SATURATE", "DE-ESS", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMIT", "SFX"
     };
 
     const std::vector<int>& pageKnobs(int page)
@@ -20,6 +20,7 @@ namespace
         static const std::vector<std::vector<int>> t = {
             { pTone, pAirMacro },
             { pTuneRetune, pTuneAmt },
+            { pPitch, pPitFormant, pPitMix },
             { pGateThr },
             { pLowCut, pBody, pPres, pAir },
             { pCompress, pMakeup },
@@ -42,6 +43,7 @@ namespace
         static const std::vector<std::vector<int>> t = {
             { pIn, pPunch, pMix, pOut },                         // HOME
             {},                                                  // TUNE
+            { pPitScoop, pPitDrift },                            // PITCH
             {},                                                  // GATE
             { pMudF, pPresF },                                   // EQ
             {},                                                  // COMP
@@ -716,7 +718,7 @@ void ScreenView::paint(juce::Graphics& g)
 {
     auto r = getLocalBounds().toFloat();
     static const char* titles[NumPages] = {
-        "LIVE VOICE", "PITCH CORRECTION  -  grey = you, purple = tuned", "NOISE GATE", "EQUALIZER  -  drag the dots", "COMPRESSOR  -  grey = you, purple = after", "SATURATION  -  live band lift", "DE-ESSER", "DOUBLER  /  STEREO FIELD",
+        "LIVE VOICE", "PITCH CORRECTION  -  grey = you, purple = tuned", "PITCH  /  FORMANT", "NOISE GATE", "EQUALIZER  -  drag the dots", "COMPRESSOR  -  grey = you, purple = after", "SATURATION  -  live band lift", "DE-ESSER", "DOUBLER  /  STEREO FIELD",
         "CHORUS  /  STEREO FIELD", "DELAY  -  L / R", "REVERB", "GHOST", "LIMITER", "SOUND FX"
     };
     if (frameImg.isNull() || frameImg.getWidth() != getWidth() * 2 || frameImg.getHeight() != getHeight() * 2)
@@ -729,7 +731,21 @@ void ScreenView::paint(juce::Graphics& g)
     g.drawImage(frameImg, r);
     g.setColour(kDim.brighter(0.2f));
     g.setFont(monoFont(11.0f, true));
-    g.drawText(titles[page], r.reduced(24.0f, 0.0f).withTrimmedTop(17.0f).removeFromTop(16.0f).toNearestInt(),
+    juce::String ttl(titles[page]);
+    {
+        const double sr = std::max(1.0, proc.getSampleRate());
+        const bool live = proc.isLive();
+        if (page == PgPitch)
+        {
+            const int ms = (int) std::lround(1000.0 * (double) proc.pitchLatency() / sr);
+            ttl = live ? "PITCH  -  LIVE REC: DELAY " + juce::String(ms) + " ms, LOWER QUALITY"
+                       : "PITCH  -  DELAY " + juce::String(ms) + " ms  -  RECORDING? USE LIVE REC (TOP)";
+        }
+        else if (page == PgGhost)
+            ttl = live ? "GHOST IS OFF IN LIVE REC  -  SWITCH LIVE REC OFF TO HEAR IT"
+                       : "GHOST  -  NEEDS DELAY  -  RECORDING? USE LIVE REC (TOP)";
+    }
+    g.drawText(ttl, r.reduced(24.0f, 0.0f).withTrimmedTop(17.0f).removeFromTop(16.0f).toNearestInt(),
                juce::Justification::centredLeft, false);
     auto area = r.reduced(22.0f, 36.0f);
     area.removeFromTop(2.0f);
@@ -739,6 +755,7 @@ void ScreenView::paint(juce::Graphics& g)
         case PgHome:    paintHome(g, area); break;
         case PgTune:    paintTune(g, area); break;
         case PgGate:    paintGate(g, area); break;
+        case PgPitch:   paintPitch(g, area); break;
         case PgEq:      paintEq(g, area); break;
         case PgComp:    paintComp(g, area); break;
         case PgSat:     paintSat(g, area); break;
@@ -1621,6 +1638,121 @@ void ScreenView::paintStereo(juce::Graphics& g, juce::Rectangle<float> a)
     row(meters.removeFromTop(24.0f), "CORRELATION", 0.5f + 0.5f * stCorr, true, juce::String(stCorr, 2));
 }
 
+void ScreenView::paintPitch(juce::Graphics& g, juce::Rectangle<float> a)
+{
+    // live values: the pitch offset already includes SCOOP and DRIFT
+    const float st = proc.pitStNow.load();
+    const float fm = proc.pitFormNow.load();
+    const float ratioP = std::pow(2.0f, st / 12.0f), ratioF = std::pow(2.0f, fm / 12.0f);
+    const bool active = std::abs(st) > 0.02f || std::abs(fm) > 0.02f;
+
+    // ---------- top: harmonics (the comb) and the throat (the bell) ----------
+    auto top = a.removeFromTop(a.getHeight() * 0.62f);
+    a.removeFromTop(8.0f);
+    g.setColour(juce::Colour(10, 6, 20));
+    g.fillPath(chamfer(top, 6.0f));
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.strokePath(chamfer(top.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+    auto plot = top.reduced(12.0f, 14.0f);
+    drawGrid(g, plot, 10, 4);
+
+    const float maxHz = 5000.0f;
+    auto X = [&](float hz) { return plot.getX() + plot.getWidth() * juce::jlimit(0.0f, 1.0f, hz / maxHz); };
+    // the throat: two humps (the vowel). grey = as it was, pink = where it is now
+    auto bell = [](float hz, float s)
+    {
+        const float a1 = std::exp(-std::pow((hz - 800.0f * s) / (260.0f * s), 2.0f));
+        const float a2 = 0.55f * std::exp(-std::pow((hz - 2300.0f * s) / (420.0f * s), 2.0f));
+        const float a3 = 0.3f * std::exp(-std::pow((hz - 3600.0f * s) / (500.0f * s), 2.0f));
+        return juce::jlimit(0.0f, 1.0f, a1 + a2 + a3 + 0.05f);
+    };
+    juce::Path bg, bn;
+    const int steps = 120;
+    for (int i = 0; i <= steps; ++i)
+    {
+        const float hz = maxHz * (float) i / (float) steps;
+        const float x = X(hz);
+        const float yg = plot.getBottom() - bell(hz, 1.0f) * plot.getHeight() * 0.9f;
+        const float yn = plot.getBottom() - bell(hz, ratioF) * plot.getHeight() * 0.9f;
+        if (i == 0) { bg.startNewSubPath(x, yg); bn.startNewSubPath(x, yn); }
+        else { bg.lineTo(x, yg); bn.lineTo(x, yn); }
+    }
+    {
+        juce::Path fill(bn);
+        fill.lineTo(plot.getRight(), plot.getBottom());
+        fill.lineTo(plot.getX(), plot.getBottom());
+        fill.closeSubPath();
+        g.setColour(kPink.withAlpha(0.10f));
+        g.fillPath(fill);
+    }
+    g.setColour(kDim.withAlpha(0.55f));
+    g.strokePath(bg, juce::PathStrokeType(1.0f));
+    glowLine(g, bn, kPink, 1.6f);
+
+    // the harmonics: grey ticks = the voice as it came in, violet bars = after the shift (they sit under the pink throat)
+    const float f0 = 190.0f;
+    for (int h = 1; h * f0 < maxHz; ++h)
+    {
+        const float hz0 = (float) h * f0;
+        const float x0 = X(hz0);
+        const float h0 = bell(hz0, 1.0f) * plot.getHeight() * 0.9f;
+        g.setColour(kDim.withAlpha(0.38f));
+        g.fillRect(x0 - 1.0f, plot.getBottom() - h0, 2.0f, h0);
+        const float hz1 = hz0 * ratioP;
+        if (hz1 < maxHz)
+        {
+            const float x1 = X(hz1);
+            const float h1 = bell(hz1, ratioF) * plot.getHeight() * 0.9f;
+            const float al = active ? 1.0f : 0.5f;
+            g.setColour(kViolet.withAlpha(0.20f * al));
+            g.fillRect(x1 - 3.0f, plot.getBottom() - h1, 6.0f, h1);
+            g.setColour(kViolet.brighter(0.4f).withAlpha(0.95f * al));
+            g.fillRect(x1 - 1.2f, plot.getBottom() - h1, 2.4f, h1);
+            g.setColour(juce::Colours::white.withAlpha(0.7f * al));
+            g.fillEllipse(x1 - 2.2f, plot.getBottom() - h1 - 2.2f, 4.4f, 4.4f);
+        }
+    }
+    g.setFont(monoFont(9.0f, true));
+    g.setColour(kDim);
+    g.drawText("0", juce::Rectangle<int>((int) plot.getX(), (int) plot.getBottom() + 1, 20, 11), juce::Justification::left, false);
+    g.drawText("5 kHz", juce::Rectangle<int>((int) plot.getRight() - 44, (int) plot.getBottom() + 1, 44, 11), juce::Justification::right, false);
+    g.setColour(kPink.brighter(0.2f));
+    g.drawText(juce::String(st >= 0.0f ? "+" : "") + juce::String(st, 1) + " st", juce::Rectangle<int>((int) plot.getX() + 4, (int) plot.getY() - 10, 70, 12), juce::Justification::left, false);
+    g.drawText("THROAT " + juce::String(fm >= 0.0f ? "+" : "") + juce::String(fm, 1) + " st", juce::Rectangle<int>((int) plot.getRight() - 120, (int) plot.getY() - 10, 120, 12), juce::Justification::right, false);
+
+    // ---------- bottom: pitch trail, 3 seconds ----------
+    g.setColour(juce::Colour(10, 6, 20));
+    g.fillPath(chamfer(a, 6.0f));
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.strokePath(chamfer(a.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+    auto tr = a.reduced(12.0f, 10.0f);
+    drawGrid(g, tr, 8, 4);
+    const float cy = tr.getCentreY();
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.drawHorizontalLine((int) cy, tr.getX(), tr.getRight());
+    const int n = BaradProcessor::kHist;
+    const int pos = proc.histPos.load();
+    juce::Path trail;
+    juce::Point<float> last;
+    for (int i = 0; i < n; ++i)
+    {
+        const int idx = (pos + i) % n;
+        const float v = juce::jlimit(-12.0f, 12.0f, proc.histPit[(size_t) idx].load());
+        const float x = tr.getX() + tr.getWidth() * (float) i / (float) (n - 1);
+        const float y = cy - v / 12.0f * tr.getHeight() * 0.5f;
+        if (i == 0) trail.startNewSubPath(x, y); else trail.lineTo(x, y);
+        last = { x, y };
+        if (std::abs(v) > 0.05f)
+        {
+            g.setColour((v > 0.0f ? kViolet : kPink).withAlpha(0.16f));
+            g.fillRect(x, std::min(y, cy), tr.getWidth() / (float) n + 0.5f, std::abs(y - cy));
+        }
+    }
+    glowLine(g, trail, kViolet, 1.8f);
+    g.setColour(juce::Colours::white);
+    g.fillEllipse(last.x - 3.0f, last.y - 3.0f, 6.0f, 6.0f);
+}
+
 void ScreenView::paintSfx(juce::Graphics& g, juce::Rectangle<float> a)
 {
     struct Lane { const char* name; float v; };
@@ -2489,7 +2621,7 @@ void MeterModule::paint(juce::Graphics& g)
     auto r = getLocalBounds().toFloat();
     drawHullPanel(g, r, 5.0f);
 
-    static const char* titles[NumPages] = { "LEVELS", "", "INPUT  /  GATE", "", "COMPRESSOR METER", "BAND LIFT", "DE-ESSER METER",
+    static const char* titles[NumPages] = { "LEVELS", "", "", "INPUT  /  GATE", "", "COMPRESSOR METER", "BAND LIFT", "DE-ESSER METER",
                                             "OUTPUT", "OUTPUT", "OUTPUT", "", "LEVELS", "LIMITER METER", "" };
     auto in = r.reduced(10.0f, 6.0f);
     g.setFont(monoFont(9.0f, true));
@@ -2583,7 +2715,7 @@ BaradEditor::BaradEditor(BaradProcessor& p)
     }
 
     {
-        static const int onParam[NumPages] = { -1, pOnTune, pOnGate, pOnEq, pOnComp, pOnSat, pOnDess, pOnDouble,
+        static const int onParam[NumPages] = { -1, pOnTune, pOnPitch, pOnGate, pOnEq, pOnComp, pOnSat, pOnDess, pOnDouble,
                                                pOnChorus, pOnDelay, pOnVerb, pOnGhost, pOnLimit, pOnSfx };
         for (int i = 0; i < NumPages; ++i)
         {
@@ -2607,6 +2739,10 @@ BaradEditor::BaradEditor(BaradProcessor& p)
         knobs[(size_t) i] = std::make_unique<KnobControl>(p, i);
         addChildComponent(*knobs[(size_t) i]);
     }
+
+    liveBtn = std::make_unique<juce::ToggleButton>("LIVE REC");
+    liveAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, paramDefs()[pLive].id, *liveBtn);
+    addAndMakeVisible(*liveBtn);
 
     pingBtn = std::make_unique<juce::ToggleButton>("PING-PONG");
     pingAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(p.apvts, paramDefs()[pPing].id, *pingBtn);
@@ -3227,6 +3363,18 @@ void BaradEditor::paint(juce::Graphics& g)
     g.setColour(kDim);
     g.drawText("OUT", 598, 14, 34, 24, juce::Justification::centredRight, false);
 
+    // LIVE REC caption: which mode, and how much delay the plugin adds right now
+    {
+        const double sr = std::max(1.0, baradProc.getSampleRate());
+        const int ms = (int) std::lround(1000.0 * (double) baradProc.getLatencySamples() / sr);
+        const bool live = baradProc.isLive();
+        g.setFont(monoFont(8.0f, true));
+        g.setColour(live ? kPink.brighter(0.2f) : kDim);
+        g.drawText(live ? "REC: LOW DELAY" : "MIX: BEST SOUND", juce::Rectangle<int>(830, 37, 104, 11), juce::Justification::centred, false);
+        g.setColour(kDim);
+        g.drawText("DELAY " + juce::String(ms) + " ms", juce::Rectangle<int>(830, 47, 104, 11), juce::Justification::centred, false);
+    }
+
     paintBar(g);
 
     // rising syrup bubbles in the header
@@ -3241,7 +3389,7 @@ void BaradEditor::paint(juce::Graphics& g)
     }
 
     static const char* modNames[NumPages] = {
-        "HOME", "TUNE", "GATE", "EQ", "COMPRESSOR", "SATURATE", "DE-ESSER", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMITER", "SFX"
+        "HOME", "TUNE", "PITCH", "GATE", "EQ", "COMPRESSOR", "SATURATE", "DE-ESSER", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMITER", "SFX"
     };
     g.setFont(monoFont(19.0f, true));
     g.setColour(kLight);
@@ -3282,5 +3430,6 @@ void BaradEditor::resized()
             leds[(size_t) i]->setBounds(12 + i * tabW + (tabW - 28) / 2, 64, 28, 18);
     }
     screen.setBounds(16, 108, 520, 392);
+    if (liveBtn) liveBtn->setBounds(836, 8, 94, 28);
     layoutPage();
 }

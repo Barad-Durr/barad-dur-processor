@@ -9,6 +9,7 @@
 #include "Dsp.h"
 #include "Flanger.h"
 #include "Tune.h"
+#include "Pitch.h"
 #include "RevVerb.h"
 #include "Room.h"
 #include "Delay.h"
@@ -62,6 +63,7 @@ public:
     std::atomic<float> satLift[3] { { 0.0f }, { 0.0f }, { 0.0f } };   // dB lifted in body / presence / air
     std::atomic<float> gateOpen { 1.0f };    // 1 = open
     std::atomic<float> gateGainNow { 1.0f };
+    std::atomic<float> pitStNow { 0.0f }, pitFormNow { 0.0f };   // for the PITCH screen
     std::atomic<float> limThrDb { 0.0f };   // where the limiter starts to act, in dB of the voice level before the limiter
     std::atomic<float> ghostSwell { 1.0f };
 
@@ -73,7 +75,8 @@ public:
     std::array<std::atomic<float>, kHist> histGate {};      // gate gain 0..1
     std::array<std::atomic<float>, kHist> histOutL {}, histOutR {};   // output peak per channel (delay screen)
     std::array<std::atomic<float>, kHist> histLimIn {};     // level before the limiter's push
-    std::array<std::atomic<float>, kHist> histLimGR {};     // limiter gain (linear)
+    std::array<std::atomic<float>, kHist> histLimGR {};
+    std::array<std::atomic<float>, kHist> histPit {};       // pitch offset in semitones (PITCH screen)     // limiter gain (linear)
     std::atomic<int> histPos { 0 };
     std::array<std::atomic<float>, kScope> scopeL {};
     std::array<std::atomic<float>, kScope> scopeR {};
@@ -84,6 +87,10 @@ public:
     static constexpr int kFftSize = 1 << kFftOrder;
     std::array<std::atomic<float>, kFftSize / 2> spectrum {};
 
+public:
+    int ghostLatency() const { return ghostLat; }
+    int pitchLatency() const { return pitLat(); }
+    bool isLive() const { return liveMode; }
 private:
     double sr = 44100.0;
 
@@ -151,6 +158,17 @@ private:
     RoomVerb room;
     CosmicVerb verbCosmic;
     ReverseVerb ghostRev;
+    // PITCH stage
+    PitchFormant pitFx[2];
+    PitchFormantLive pitFxLive[2];
+    bool liveMode = false;
+    int pitLat() const { return liveMode ? PitchFormantLive::kLat : PitchFormant::kLat; }
+    DelayBuf pitDly[2];
+    bool pitchActive = false;
+    float pitOnsetEnv = 0.0f, pitSilence = 0.0f, pitScoopEnv = 0.0f, pitDriftNz = 0.0f, pitDriftTgt = 0.0f;
+    float pitPh1 = 0.0f, pitPh2 = 0.0f, pitStSm = 0.0f, pitFSm = 0.0f, pitEnvIn = 0.0f, pitEnvOut = 0.0f, pitGain = 1.0f;
+    int pitDriftCount = 0;
+    juce::Random pitRng { 4711 };
     DelayBuf ghostDly[2];
     int ghostLat = 0;
     bool ghostActive = false;

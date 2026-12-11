@@ -15,7 +15,7 @@ struct JetFlanger
 {
     DelayBuf buf[2];
     float fbHp[2] = { 0.0f, 0.0f }, fbLp[2] = { 0.0f, 0.0f };
-    float phase = 0.0f, driftA = 0.0f, driftB = 0.0f;
+    float phase = 0.0f, driftA = 0.0f, driftB = 0.0f, wanderA = 0.0f, wander = 0.0f, slow = 0.0f;
     unsigned rng = 12345u;
     float fs = 44100.0f, hpA = 0.02f, lpA = 0.5f;
 
@@ -27,7 +27,7 @@ struct JetFlanger
         fs = (float) sr;
         for (auto& b : buf) b.prepare((int) (fs * 0.03f) + 16);
         hpA = 1.0f - std::exp(-6.2831853f * 90.0f / fs);
-        lpA = 1.0f - std::exp(-6.2831853f * 9000.0f / fs);
+        lpA = 1.0f - std::exp(-6.2831853f * 11500.0f / fs);
         reset();
     }
 
@@ -35,7 +35,7 @@ struct JetFlanger
     {
         for (auto& b : buf) b.clear();
         fbHp[0] = fbHp[1] = fbLp[0] = fbLp[1] = 0.0f;
-        phase = driftA = driftB = 0.0f;
+        phase = driftA = driftB = wanderA = wander = slow = 0.0f;
         shape[0] = shape[1] = 0.0f;
     }
 
@@ -58,14 +58,19 @@ struct JetFlanger
         // slow random drift keeps the sweep alive (two smoothed noises)
         driftA += (noise() * 0.5f - driftA) * 0.00012f;
         driftB += (driftA - driftB) * 0.0005f;
-        phase += rateHz * (1.0f + 0.5f * driftB) / fs;
+        // "drunk": the sweep staggers - its speed wobbles a lot and its position wanders off the clean triangle
+        wanderA += (noise() - wanderA) * 0.00006f;
+        wander += (wanderA - wander) * 0.0004f;
+        slow += 0.17f / fs; if (slow >= 1.0f) slow -= 1.0f;
+        phase += rateHz * (1.0f + 0.9f * driftB + 0.25f * std::sin(6.2831853f * slow)) / fs;
         if (phase >= 1.0f) phase -= 1.0f;
         for (int c = 0; c < 2; ++c)
         {
             float ph = phase + (c == 0 ? 0.0f : 0.5f);          // left and right sweep in opposite directions
             if (ph >= 1.0f) ph -= 1.0f;
             const float tri = ph < 0.5f ? ph * 2.0f : 2.0f - ph * 2.0f;
-            shape[c] = tri * tri * (3.0f - 2.0f * tri);            // a triangle with smoothed ends: the sweep lingers at the turning points
+            const float sm = tri * tri * (3.0f - 2.0f * tri);        // a triangle with smoothed ends: the sweep lingers at the turning points
+            shape[c] = std::min(1.0f, std::max(0.0f, sm + wander * 2.2f * (c == 0 ? 1.0f : -0.8f)));
         }
     }
 
@@ -97,15 +102,17 @@ struct JetFlanger
         const float delayed = readCubic(buf[c], d);
 
         // filtered, softly saturated feedback (positive = jet, negative = hollow metal)
-        float f = delayed * (fbKnob * 0.9f);
+        // iron: a short fixed tap rings like a steel pipe next to the sweeping comb
+        const float pipe = readCubic(buf[c], 0.00055f * fs);
+        float f = delayed * (fbKnob * 0.95f) + pipe * (0.30f * fbKnob);
         fbHp[c] += hpA * (f - fbHp[c]);
         f -= fbHp[c];
         fbLp[c] += lpA * (f - fbLp[c]);
         f = fbLp[c];
-        f = f / (1.0f + std::abs(f) * 0.7f);
+        f = f / (1.0f + std::abs(f) * 0.9f);
         buf[c].push(in + f);
 
-        const float wet = delayed * mix;
+        const float wet = (delayed + pipe * 0.35f * std::abs(fbKnob)) * mix;
         const float dry = in * (1.0f - 0.5f * mix);
         const float resonance = 1.0f + 0.25f * std::abs(fbKnob) * mix;    // strong feedback makes the wet part louder
         return (dry + wet * 0.5f) * (1.0f + 0.45f * mix) / resonance;

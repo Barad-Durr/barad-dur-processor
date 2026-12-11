@@ -84,9 +84,12 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     ghostRev.prepare(sr);
     ghostLat = ghostRev.latency();
     ghostActive = false;
+    pitchActive = false;
+    liveMode = false;
+    for (int ch = 0; ch < 2; ++ch) { pitFx[ch].reset(); pitFxLive[ch].reset(); pitDly[ch].prepare(PitchFormant::kLat + 16); }
     setLatencySamples(tune.latency() + limLook);
     for (int ch = 0; ch < 2; ++ch)
-        { mixDly[ch].prepare(tune.latency() + ghostLat + 16); ghostDly[ch].prepare(ghostLat + 16); limDly[ch].prepare(limLook + 8); }
+        { mixDly[ch].prepare(tune.latency() + ghostLat + PitchFormant::kLat + 16); ghostDly[ch].prepare(ghostLat + 16); limDly[ch].prepare(limLook + 8); }
     punchFast = punchSlow = 0.0f;
     satChain.prepare(sr);
     flanger.prepare(sr);
@@ -120,6 +123,8 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     limG = 1.0f; limGs = 1.0f;
     delay.reset();
     heavy.reset();
+    pitOnsetEnv = pitSilence = pitScoopEnv = pitDriftNz = pitDriftTgt = 0.0f; pitStSm = pitFSm = 0.0f;
+    pitEnvIn = pitEnvOut = 0.0f; pitGain = 1.0f;
     crushAcc = 1.0f;
     scopeCount = 0; histCount = 0; histMax = 0.0f; cpkIn = cpkOut = 0.0f;
     hInMax = 0.0f; hLimIn = 0.0f; hLimGmin = 1.0f; hOutL = hOutR = 0.0f; limEnvIn = limEnvOut = 0.0f; limAuto = 1.0f;
@@ -236,18 +241,43 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float pfA = 1.0f - std::exp(-1.0f / (0.001f * fs)), pfR = 1.0f - std::exp(-1.0f / (0.03f * fs));
     const float psA = 1.0f - std::exp(-1.0f / (0.02f * fs)), psR = 1.0f - std::exp(-1.0f / (0.15f * fs));
     // the reverse reverb needs a delay, so it is only added while GHOST is really on
+    // LIVE REC: less delay for recording (normal mode = best quality for mixing)
+    bool liveSwitched = false;
     {
-        const bool want = tgt(pOnGhost) > 0.5f && tgt(pGhost) > 0.001f;
+        const bool liveNow = tgt(pLive) > 0.5f;
+        if (liveNow != liveMode)
+        {
+            liveMode = liveNow;
+            liveSwitched = true;
+            tune.setLive(liveMode);
+            for (int ch = 0; ch < 2; ++ch) { pitFx[ch].reset(); pitFxLive[ch].reset(); pitDly[ch].clear(); }
+            pitEnvIn = pitEnvOut = 0.0f; pitGain = 1.0f;
+        }
+    }
+    {
+        const bool want = tgt(pOnGhost) > 0.5f && tgt(pGhost) > 0.001f && !liveMode;
         if (want != ghostActive)
         {
             ghostActive = want;
             ghostRev.reset();
             ghostDly[0].clear();
             ghostDly[1].clear();
-            setLatencySamples(tune.latency() + (ghostActive ? ghostLat : 0) + limLook);
+            setLatencySamples(tune.latency() + (ghostActive ? ghostLat : 0) + (pitchActive ? pitLat() : 0) + limLook);
         }
     }
-    const float latF = (float) (tune.latency() + (ghostActive ? ghostLat : 0));
+    {
+        const bool want = tgt(pOnPitch) > 0.5f
+            && (std::abs(tgt(pPitch)) > 0.02f || std::abs(tgt(pPitFormant)) > 0.02f
+                || std::abs(tgt(pPitScoop)) > 0.02f || tgt(pPitDrift) > 0.02f);
+        if (want != pitchActive || liveSwitched)
+        {
+            pitchActive = want;
+            for (int ch = 0; ch < 2; ++ch) { pitFx[ch].reset(); pitFxLive[ch].reset(); pitDly[ch].clear(); }
+            pitEnvIn = pitEnvOut = 0.0f; pitGain = 1.0f;
+            setLatencySamples(tune.latency() + (ghostActive ? ghostLat : 0) + (pitchActive ? pitLat() : 0) + limLook);
+        }
+    }
+    const float latF = (float) (tune.latency() + (ghostActive ? ghostLat : 0) + (pitchActive ? pitLat() : 0));
 
     const float satAmt = tgt(pSat);
     const float satTrim = dbToLin(-3.5f * satAmt);   // the lift adds level, this takes most of it back
@@ -348,6 +378,64 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         // ---- 1b. pitch correction (adds a fixed delay, which the host is told about) ----
         tune.process(x[0], x[1], ts);
+
+        // ---- 1c. PITCH: pitch + formant, with a scoop at the start of every phrase and a slow drunken drift ----
+        if (pitchActive)
+        {
+            const float fsF = fs;
+            // phrase start: the voice comes back after a short silence
+            const float lvP = 0.5f * (std::abs(x[0]) + std::abs(x[1]));
+            pitOnsetEnv += (lvP - pitOnsetEnv) * (lvP > pitOnsetEnv ? 0.02f : 0.0006f);
+            if (pitOnsetEnv < 0.004f)
+                pitSilence += 1.0f;
+            else
+            {
+                if (pitSilence > 0.07f * fsF && pitOnsetEnv > 0.006f)
+                    pitScoopEnv = 1.0f;
+                pitSilence = 0.0f;
+            }
+            pitScoopEnv *= std::exp(-1.0f / (0.16f * fsF));
+            // drift: two slow waves and a wandering random value
+            pitPh1 += 0.37f / fsF; if (pitPh1 > 1.0f) pitPh1 -= 1.0f;
+            pitPh2 += 0.91f / fsF; if (pitPh2 > 1.0f) pitPh2 -= 1.0f;
+            if (++pitDriftCount >= (int) (0.09f * fsF))
+            {
+                pitDriftCount = 0;
+                pitDriftTgt = pitRng.nextFloat() * 2.0f - 1.0f;
+            }
+            pitDriftNz += (pitDriftTgt - pitDriftNz) * (1.0f / (0.12f * fsF));
+            const float drift = pv[pPitDrift] * (0.55f * std::sin(kTwoPi * pitPh1) + 0.3f * std::sin(kTwoPi * pitPh2 + 1.3f) + 0.55f * pitDriftNz);
+            const float stWant = pv[pPitch] + pv[pPitScoop] * 7.0f * pitScoopEnv + drift;
+            const float fWant = pv[pPitFormant];
+            pitStSm += (stWant - pitStSm) * 0.002f;
+            pitFSm += (fWant - pitFSm) * 0.002f;
+
+            float wet[2], dry[2];
+            float sIn = 0.0f, sOut = 0.0f;
+            for (int ch = 0; ch < 2; ++ch)
+            {
+                pitDly[ch].push(x[ch]);
+                dry[ch] = pitDly[ch].read((float) pitLat() + 1.0f);
+                wet[ch] = liveMode ? pitFxLive[ch].process(x[ch], pitStSm, pitFSm) : pitFx[ch].process(x[ch], pitStSm, pitFSm);
+                sIn += dry[ch] * dry[ch];
+                sOut += wet[ch] * wet[ch];
+            }
+            // the shifted voice is a little thinner: bring its loudness back to what went in
+            pitEnvIn += (sIn - pitEnvIn) * 0.0004f;
+            pitEnvOut += (sOut - pitEnvOut) * 0.0004f;
+            const float gT = juce::jlimit(0.5f, 3.0f, std::sqrt((pitEnvIn + 1.0e-9f) / (pitEnvOut + 1.0e-9f)));
+            pitGain += (gT - pitGain) * 0.001f;
+            const float mixP = pv[pPitMix];
+            for (int ch = 0; ch < 2; ++ch)
+                x[ch] = dry[ch] * (1.0f - mixP) + wet[ch] * pitGain * mixP;
+            pitStNow.store(pitStSm, std::memory_order_relaxed);
+            pitFormNow.store(pitFSm, std::memory_order_relaxed);
+        }
+        else
+        {
+            pitStNow.store(0.0f, std::memory_order_relaxed);
+            pitFormNow.store(0.0f, std::memory_order_relaxed);
+        }
 
         // ---- 2. equalizer ----
         for (int ch = 0; ch < 2; ++ch)
@@ -788,6 +876,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             histGate[(size_t) hp].store(gGain);
             histLimIn[(size_t) hp].store(hLimIn);
             histLimGR[(size_t) hp].store(hLimGmin);
+            histPit[(size_t) hp].store(pitStNow.load(std::memory_order_relaxed));
             histOutL[(size_t) hp].store(hOutL);
             histOutR[(size_t) hp].store(hOutR);
             hInMax = 0.0f; hLimIn = 0.0f; hLimGmin = 1.0f; hOutL = hOutR = 0.0f;

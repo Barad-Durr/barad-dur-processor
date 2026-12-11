@@ -26,6 +26,8 @@ enum ParamIndex
     pOnTune, pOnGate, pOnEq, pOnComp, pOnSat, pOnDess, pOnDouble, pOnChorus, pOnDelay, pOnVerb, pOnGhost, pOnLimit, pOnSfx,
     pVerbLow,
     pDlyLow, pDlyLofi, pGhostLow, pLimMakeup, pGateRange, pSatWeight, pSatSpark,
+    pOnPitch, pPitch, pPitFormant, pPitScoop, pPitDrift, pPitMix,
+    pLive,
     NumParams
 };
 
@@ -149,7 +151,14 @@ inline const ParamDef* paramDefs()
         { "limMakeup",    "MAKEUP",     -12.0f, 12.0f,   0.0f,  1.0f, "dB", 1, false },
         { "gateRange",    "RANGE",      -80.0f, -6.0f, -30.0f,  1.0f, "dB", 0, false },
         { "satWeight",    "WEIGHT",       0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
-        { "satSpark",     "SPARKLE",      0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false }
+        { "satSpark",     "SPARKLE",      0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false },
+        { "onPitch",      "PITCH ON",     0.0f,  1.0f,   1.0f,  1.0f, "",   0, true },
+        { "pitch",        "PITCH",      -12.0f, 12.0f,   0.0f,  1.0f, "st", 1, false },
+        { "pitFormant",   "FORMANT",    -12.0f, 12.0f,   0.0f,  1.0f, "st", 1, false },
+        { "pitScoop",     "SCOOP",       -1.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
+        { "pitDrift",     "DRIFT",        0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
+        { "pitMix",       "MIX",          0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
+        { "liveRec",      "LIVE REC",     0.0f,  1.0f,   0.0f,  1.0f, "",   0, true }
     };
     return defs;
 }
