@@ -10,6 +10,7 @@
 #include "Flanger.h"
 #include "Tune.h"
 #include "RevVerb.h"
+#include "Room.h"
 #include "Sat.h"
 #include "Cosmos.h"
 
@@ -139,9 +140,7 @@ private:
     float dlyTimeSm = 0.0f;
 
     // reverb + ghost
-    DelayBuf verbPre[2];
-    Allpass verbAp1[2], verbAp2[2];
-    FDN8 verb;
+    RoomVerb room;
     CosmicVerb verbCosmic;
     ReverseVerb ghostRev;
     DelayBuf ghostDly[2];

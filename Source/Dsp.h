@@ -189,6 +189,8 @@ struct FDN8
 
     DelayBuf line[N];
     float lp[N] = {};
+    float hpS[N] = {};
+    float hpC = 0.0f;                  // > 0: a gentle low cut inside the loop, so the bass can never build up
     float phase[N] = {};
     float gain[N] = {};
     float lenMs[N] = { 23.1f, 29.9f, 37.3f, 43.1f, 51.7f, 61.3f, 71.9f, 83.9f };
@@ -220,6 +222,7 @@ struct FDN8
             std::fill(line[i].data.begin(), line[i].data.end(), 0.0f);
             line[i].w = 0;
             lp[i] = 0.0f;
+            hpS[i] = 0.0f;
         }
     }
 
@@ -253,8 +256,14 @@ struct FDN8
                           + modDepth * std::sin(6.2831853f * phase[i]);
             const float t = line[i].read(d);
             lp[i] += damp * (t - lp[i]);
-            y[i] = lp[i];
-            a[i] = lp[i] * gain[i];
+            float f = lp[i];
+            if (hpC > 0.0f)
+            {
+                hpS[i] += hpC * (f - hpS[i]);
+                f -= hpS[i];
+            }
+            y[i] = f;
+            a[i] = f * gain[i];
         }
 
         // fast Walsh-Hadamard transform (orthogonal mixing, energy preserving)

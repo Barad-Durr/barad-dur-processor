@@ -213,7 +213,7 @@ private:
     std::vector<Drop> drops;
     std::array<float, NumParams> lastNorm {};
     bool lastInit = false;
-    float act = 0.0f, tilt = 0.0f, fill = 0.25f, outLv = 0.0f, fxPhase = 0.0f;
+    float act = 0.0f, tilt = 0.0f, fill = 0.0f, fillTarget = 0.0f, outLv = 0.0f, fxPhase = 0.0f;
     float rippleAmp = 0.0f, cupLevel = 1.0f;
     juce::Random fxRng;
 

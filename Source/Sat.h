@@ -62,7 +62,7 @@ struct SatChain
         band[2].atk = std::exp(-1.0f / (0.0012f * s)); band[2].rel = std::exp(-1.0f / (0.040f * s));
         for (auto& b : band)
             b.refCoef = std::exp(-1.0f / (0.9f * s));
-        band[0].a1p = 1.0f - std::exp(-6.2831853f * 170.0f / s);
+        band[0].a1p = 1.0f - std::exp(-6.2831853f * 260.0f / s);
         for (int c = 0; c < 2; ++c)
         {
             band[0].f[c].set(sr, 160.0);
@@ -81,7 +81,7 @@ struct SatChain
     void process(float* x, float amt)
     {
         // ---------- 1. compander / exciter ----------
-        const float gMax[kBands] = { 1.0f * amt, 1.7f * amt, 1.4f * amt };
+        const float gMax[kBands] = { 2.0f * amt, 1.7f * amt, 1.4f * amt };
         float add[2] = { 0.0f, 0.0f };
         for (int bI = 0; bI < kBands; ++bI)
         {

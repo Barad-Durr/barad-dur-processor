@@ -52,7 +52,7 @@ namespace
             { pDblDet, pDblTime },
             { pChRate },
             { pDlyTime, pDlyTone },
-            { pVerbPre, pVerbMetal },
+            { pVerbPre, pVerbMetal, pVerbLow },
             {},
             {},
             {},
@@ -2299,7 +2299,7 @@ void BaradEditor::buildCache()
 
 void BaradEditor::updateFx()
 {
-    float sum = 0.0f;
+    float sum = 0.0f, dev = 0.0f;
     for (int i = 0; i < NumParams; ++i)
     {
         if (paramDefs()[i].isBool || isInternal(i))
@@ -2309,6 +2309,8 @@ void BaradEditor::updateFx()
             continue;
         const float span = juce::jmax(0.0001f, paramDefs()[i].mx - paramDefs()[i].mn);
         const float n = (raw->load() - paramDefs()[i].mn) / span;
+        if (i != pIn && i != pOut && i != pMix && i != pTuneKey && i != pTuneScale)
+            dev += std::abs(n - (paramDefs()[i].def - paramDefs()[i].mn) / span);   // how far the whole sound is from "untouched"
         if (lastInit)
             sum += std::abs(n - lastNorm[(size_t) i]);
         lastNorm[(size_t) i] = n;
@@ -2318,16 +2320,22 @@ void BaradEditor::updateFx()
     act = juce::jmax(act * 0.94f, juce::jmin(1.0f, sum * 22.0f));
     const float target = juce::jlimit(0.0f, 1.0f, act * 1.4f);
     tilt += (target - tilt) * 0.2f;
-    const float s = juce::jlimit(0.0f, 1.0f, (tilt - 0.25f) / 0.5f);
+    const float s = juce::jlimit(0.0f, 1.0f, (tilt - 0.04f) / 0.30f);   // the cup starts pouring at the first touch
 
-    if (s > 0.05f)
+    // The level in the trough follows how much the sound is changed: untouched = empty, many knobs moved = a good
+    // pool, but never to the brim. It only rises while the cup is pouring, and sinks slowly when the sound is calmed.
+    fillTarget = 0.8f * (1.0f - std::exp(-dev / 5.0f));
+    if (s > 0.02f)
     {
-        fill += s * 0.006f;
+        if (fill < fillTarget)
+            fill = std::min(fillTarget, fill + 0.004f + 0.012f * s);
         cupLevel -= s * 0.010f;
     }
     else
         cupLevel += 0.004f;
-    fill = juce::jlimit(0.0f, 1.0f, fill - 0.0012f);
+    if (fill > fillTarget)
+        fill = std::max(fillTarget, fill - 0.0015f);
+    fill = juce::jlimit(0.0f, 1.0f, fill);
     cupLevel = juce::jlimit(0.25f, 1.0f, cupLevel);
 
     const float lvTarget = std::sqrt(juce::jlimit(0.0f, 1.0f, juce::jmax(meterSm[0], meterSm[1])));
@@ -2343,7 +2351,7 @@ void BaradEditor::updateFx()
             drops.push_back({ impactX, poolY(impactX, inner, 0.0f), (fxRng.nextFloat() - 0.5f) * 3.6f,
                               -(1.6f + fxRng.nextFloat() * 1.8f), 1.0f, 1.2f + fxRng.nextFloat() * 1.6f, false });
 
-    const float bubbleRate = 0.08f + outLv * 0.4f + s * 0.5f;
+    const float bubbleRate = (0.08f + outLv * 0.4f + s * 0.5f) * juce::jlimit(0.0f, 1.0f, fill * 8.0f);
     if (drops.size() < 80 && fxRng.nextFloat() < bubbleRate)
     {
         const float bx = inner.getX() + 10.0f + fxRng.nextFloat() * (inner.getWidth() - 20.0f);
@@ -2376,28 +2384,30 @@ void BaradEditor::updateFx()
 
 float BaradEditor::poolY(float x, juce::Rectangle<float> inner, float phaseShift) const
 {
-    const float base = inner.getBottom() - inner.getHeight() * (0.06f + 0.30f * fill + 0.10f * outLv);
-    const float a1 = 1.5f + 4.5f * outLv + 2.0f * tilt;
-    const float a2 = 1.0f + 2.5f * outLv;
+    const float lvl = 0.55f * fill * (1.0f + 0.25f * outLv);
+    const float base = inner.getBottom() - inner.getHeight() * lvl;
+    const float calm = juce::jlimit(0.0f, 1.0f, fill * 6.0f);      // a thin film does not slosh
+    const float a1 = (1.5f + 4.5f * outLv + 2.0f * tilt) * calm;
+    const float a2 = (1.0f + 2.5f * outLv) * calm;
     const float impactX = inner.getRight() - 120.0f - 24.0f;
     const float dx = std::abs(x - impactX);
     const float ph = fxPhase + phaseShift;
     return base + a1 * std::sin(x * 0.024f + ph * 1.4f) + a2 * std::sin(x * 0.041f - ph)
-         + rippleAmp * std::sin(dx * 0.12f - fxPhase * 5.0f) * std::exp(-dx * 0.02f);
+         + rippleAmp * calm * std::sin(dx * 0.12f - fxPhase * 5.0f) * std::exp(-dx * 0.02f);
 }
 
 void BaradEditor::paintBar(juce::Graphics& g)
 {
     const auto inner = trough().reduced(6.0f);
-    const float s = juce::jlimit(0.0f, 1.0f, (tilt - 0.25f) / 0.5f);
+    const float s = juce::jlimit(0.0f, 1.0f, (tilt - 0.04f) / 0.30f);
 
     g.saveState();
     juce::Path clip;
     clip.addRoundedRectangle(inner, 8.0f);
     g.reduceClipRegion(clip);
 
-    // two layers of syrup: a dark one behind, a bright one in front
-    for (int layer = 0; layer < 2; ++layer)
+    // two layers of syrup: a dark one behind, a bright one in front (nothing at all while the trough is empty)
+    for (int layer = 0; layer < (fill > 0.004f ? 2 : 0); ++layer)
     {
         const float shift = layer == 0 ? 2.2f : 0.0f;
         juce::Path wave, line;

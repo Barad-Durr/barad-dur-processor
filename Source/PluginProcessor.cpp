@@ -72,9 +72,6 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     {
         chBuf[ch].prepare((int) (fs * 0.1f) + 8);
         dlyBuf[ch].prepare((int) (fs * 1.2f) + 8);
-        verbPre[ch].prepare((int) (fs * 0.25f) + 8);
-        verbAp1[ch].prepare((int) (fs * 0.03f));
-        verbAp2[ch].prepare((int) (fs * 0.03f));
         stutBuf[ch].assign((size_t) sr, 0.0f);
         eqHp[ch].reset(); eqMud[ch].reset(); eqPres[ch].reset(); eqAir[ch].reset();
         dessLp[ch].reset();
@@ -94,7 +91,7 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     satChain.prepare(sr);
     flanger.prepare(sr);
     dEnvIn = dEnvOut = 0.0f; dGainSm = 1.0f; dSumIn = dSumOut = 0.0f;
-    verb.prepare(sr, 1.8f);
+    room.prepare(sr);
     verbCosmic.prepare(sr);
     ghostRev.reset();
 
@@ -221,10 +218,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float limRelC = 1.0f - std::exp(-1.0f / (std::max(1.0f, tgt(pLimRel)) * 0.001f * fs));
 
     {
-        const float metal = tgt(pVerbMetal);
-        verb.setBlock(tgt(pVerbDecay), 0.3f + 0.65f * metal,
-                      tgt(pVerbSize) * (1.15f - 0.7f * metal),
-                      (1.0f - metal) * 0.0006f * fs, 0.5f / fs);
+        room.setBlock(tgt(pVerbDecay), tgt(pVerbSize), tgt(pVerbMetal), tgt(pVerbLow), tgt(pVerbBloom), tgt(pVerbPre));
         verbCosmic.setBlock(tgt(pVerbDecay), tgt(pVerbSize));
     }
 
@@ -248,7 +242,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float latF = (float) (tune.latency() + (ghostActive ? ghostLat : 0));
 
     const float satAmt = tgt(pSat);
-    const float satTrim = dbToLin(-2.0f * satAmt);   // the lift adds a little level, this takes most of it back
+    const float satTrim = dbToLin(-3.5f * satAmt);   // the lift adds level, this takes most of it back
 
     TuneSettings ts;
     ts.retune = tgt(pTuneRetune);
@@ -672,19 +666,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             const float vm = juce::jlimit(0.0f, 1.0f, pv[pVerbMix]);
             if (vm > 0.001f)
             {
-                float in[2];
-                const float bg = pv[pVerbBloom] * 0.65f;
-                const float preSamples = std::max(1.0f, pv[pVerbPre] * 0.001f * fs);
-                for (int ch = 0; ch < 2; ++ch)
-                {
-                    verbPre[ch].push(x[ch]);
-                    float p = verbPre[ch].read(preSamples);
-                    p = verbAp1[ch].process(p, bg, 0.0113f * fs);
-                    p = verbAp2[ch].process(p, bg, 0.0187f * fs);
-                    in[ch] = p;
-                }
                 float oL = 0.0f, oR = 0.0f;
-                verb.tick(in[0], in[1], oL, oR);
+                room.tick(x[0], x[1], oL, oR);
+                const float in[2] = { room.lastIn[0], room.lastIn[1] };
                 // a short decay holds less energy than a long one, so it is given back as level:
                 // turning DECAY down makes the tail shorter, it does not make the reverb vanish
                 const float decayComp = juce::jlimit(0.55f, 2.4f, std::sqrt(2.5f / std::max(0.3f, pv[pVerbDecay])));

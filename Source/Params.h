@@ -24,6 +24,7 @@ enum ParamIndex
     pTuneRetune, pTuneAmt, pTuneKey, pTuneScale, pTuneHuman, pTuneFlex, pTuneFormant, pTuneTrans,
     pDblTime, pPunch, pSat,
     pOnTune, pOnGate, pOnEq, pOnComp, pOnSat, pOnDess, pOnDouble, pOnChorus, pOnDelay, pOnVerb, pOnGhost, pOnLimit, pOnSfx,
+    pVerbLow,
     NumParams
 };
 
@@ -101,7 +102,7 @@ inline const ParamDef* paramDefs()
         { "verbSize",     "SIZE",         0.5f,  1.5f,   1.0f,  1.0f, "x",  2, false },
         { "verbBloom",    "SPACE",        0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false },
         { "verbPre",      "PRE-DELAY",    0.0f, 200.0f,  50.0f, 0.6f, "ms", 0, false },
-        { "verbMetal",    "TONE",         0.0f,  1.0f,   0.45f,  1.0f, "%",  0, false },
+        { "verbMetal",    "TONE",         0.0f,  1.0f,   0.65f,  1.0f, "%",  0, false },
 
         { "ghost",        "MIX",          0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "ghostLen",     "LENGTH",       1.0f, 12.0f,   6.0f,  0.5f, "s",  1, false },
@@ -139,7 +140,8 @@ inline const ParamDef* paramDefs()
         { "onVerb", "VERB ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
         { "onGhost", "GHOST ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
         { "onLimit", "LIMIT ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
-        { "onSfx", "SFX ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true }
+        { "onSfx", "SFX ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "verbLow",      "LOW CUT",     20.0f, 600.0f, 140.0f, 0.4f, "Hz", 0, false }
     };
     return defs;
 }

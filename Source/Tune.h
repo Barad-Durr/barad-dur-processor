@@ -168,7 +168,7 @@ private:
     int voicedRun = 0, unvoicedRun = 0;
     float period = 240.0f;
     float periodHist[3] = { 240.0f, 240.0f, 240.0f };
-    float shiftSm = 0.0f, shiftTotal = 0.0f;
+    float shiftSm = 0.0f, shiftTotal = 0.0f, midiPrevRaw = 60.0f, slopeSm = 0.0f;
     int lastTarget = -1;
 
     std::array<Info, 256> infoRing {};
@@ -313,6 +313,7 @@ private:
         }
 
         const bool wasVoiced = voiced;
+        const bool wasVoicedPrev = wasVoiced;
         if (!voiced && voicedRun >= 2)
             voiced = true;
         if (voiced && unvoicedRun >= 3)
@@ -322,7 +323,14 @@ private:
         if (voiced)
         {
             const float f0 = fs / period;
-            const float midi = 69.0f + 12.0f * std::log2(f0 / 440.0f);
+            const float midiRaw = 69.0f + 12.0f * std::log2(f0 / 440.0f);
+            // The correction always arrives a little late, so on a vibrato it would trail behind the voice.
+            // The pitch is therefore extrapolated slightly along its (smoothed) slope: the vibrato is flattened
+            // properly, with no wobble left over, and the smoothing of the slope keeps the reading calm.
+            if (wasVoicedPrev) slopeSm += ((midiRaw - midiPrevRaw) - slopeSm) * 0.5f;
+            else slopeSm = 0.0f;
+            midiPrevRaw = midiRaw;
+            const float midi = midiRaw + 1.2f * slopeSm;
 
             // nearest allowed note, with a little stickiness so it does not flicker between two notes
             int cand = (int) std::lround(midi);
