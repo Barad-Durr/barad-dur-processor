@@ -126,6 +126,7 @@ private:
 
     // drive + crusher
     HeavyDrive heavy;
+    float dLpI[2] = { 0, 0 }, dLpO[2] = { 0, 0 }, dHI = 0.0f, dHO = 0.0f, dGH = 1.0f, dHSumI = 0.0f, dHSumO = 0.0f;   // keeps the top of the voice at its own level
     float held[2] = { 0.0f, 0.0f };
     float crushAcc = 1.0f;
 

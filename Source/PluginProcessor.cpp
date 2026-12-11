@@ -94,6 +94,7 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     satChain.prepare(sr);
     flanger.prepare(sr);
     dEnvIn = dEnvOut = 0.0f; dGainSm = 1.0f; dSumIn = dSumOut = 0.0f;
+    dLpI[0] = dLpI[1] = dLpO[0] = dLpO[1] = 0.0f; dHI = dHO = 0.0f; dGH = 1.0f;
     room.prepare(sr);
     verbCosmic.prepare(sr);
     ghostRev.reset();
@@ -227,7 +228,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
     const float limCeil = dbToLin(tgt(pLimCeil));
     const float limAtkC = 1.0f - std::exp(-1.0f / (0.25f * (float) limLook));
-    const float limAutoC = 1.0f - std::exp(-1.0f / (0.35f * fs));
+    const float dLa = 1.0f - std::exp(-6.2831853f * 3000.0f / fs), dKh = 1.0f - std::exp(-1.0f / (0.06f * fs));
     const float limRelC = 1.0f - std::exp(-1.0f / (std::max(1.0f, tgt(pLimRel)) * 0.001f * fs));
 
     {
@@ -570,7 +571,6 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         // drive
         const float dst = pv[pDist];
-        const float distBlend = std::min(1.0f, dst * 5.0f);
 
         // crusher: CRUSH = fewer bits, CRUSH RATE = lower sample rate (smooth steps), CRUSH MIX = how much of it is heard
         const bool crushOn = pv[pBits] > 0.001f || pv[pRate] > 0.001f;
@@ -616,6 +616,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         const float flgMix = pv[pFlgMix];
         dSumIn = dSumOut = 0.0f;
+        dHSumI = dHSumO = 0.0f;
 
         for (int ch = 0; ch < 2; ++ch)
         {
@@ -624,12 +625,18 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             // drive: adds the grit, then the level is matched back to what came in
             if (dst > 0.001f)
             {
-                const float d = heavy.process(ch, v, dst);
                 const float before = v;
-                v = v + (d - v) * distBlend;
+                v = heavy.process(ch, v, dst);
                 dSumIn += before * before;
                 dSumOut += v * v;
                 v *= dGainSm;
+                // loud low notes squash the top of the voice inside any distortion: the top is kept at its own level
+                dLpI[ch] += dLa * (before - dLpI[ch]);
+                dLpO[ch] += dLa * (v - dLpO[ch]);
+                const float fi = before - dLpI[ch], fo = v - dLpO[ch];
+                dHSumI += fi * fi;
+                dHSumO += fo * fo;
+                v = dLpO[ch] + fo * dGH;
             }
 
             // bit / rate crusher
@@ -721,16 +728,21 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         if (dst > 0.001f)
         {
-            const float k = 1.0f - std::exp(-1.0f / (0.08f * fs));
+            const float k = 1.0f - std::exp(-1.0f / (0.15f * fs));
             dEnvIn += (0.5f * dSumIn - dEnvIn) * k;
             dEnvOut += (0.5f * dSumOut - dEnvOut) * k;
-            const float tgtG = juce::jlimit(0.03f, 2.0f, std::sqrt((dEnvIn + 1.0e-9f) / (dEnvOut + 1.0e-9f)));
-            dGainSm += (tgtG - dGainSm) * 0.003f;
+            const float tgtG = juce::jlimit(0.1f, 4.0f, std::sqrt((dEnvIn + 1.0e-9f) / (dEnvOut + 1.0e-9f)));
+            dGainSm += (tgtG - dGainSm) * 0.0008f;
+            dHI += (0.5f * dHSumI - dHI) * dKh;
+            dHO += (0.5f * dHSumO - dHO) * dKh;
+            const float tgH = juce::jlimit(0.5f, 3.0f, std::sqrt((dHI + 1.0e-12f) / (dHO + 1.0e-12f)));
+            dGH += (tgH - dGH) * 0.002f;
         }
         else
         {
             dEnvIn = dEnvOut = 0.0f;
             dGainSm = 1.0f;
+            dHI = dHO = 0.0f; dGH = 1.0f;
         }
 
         const float ghostIn = 0.5f * (x[0] + x[1]);
@@ -808,17 +820,16 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         // ---- dry / wet, output level, limiter ----
         const float mixV = pv[pMix];
         const float outGain = dbToLin(pv[pOut]);
-        // THRESHOLD pushes the voice into the ceiling: the lower it is, the more of the voice gets limited.
-        // AUTO LEVEL then brings the loudness back to what it was before the push, so you hear the limiter's density
-        // (and not just a louder signal). MAKEUP raises or lowers that matched level.
+        // THRESHOLD pushes the voice into the ceiling: the lower it is, the more of the voice gets limited (and the louder it gets).
+        // MAKEUP comes after the limiter and only sets the final level: it never changes how hard the limiter is hit.
         const float push = 1.0f + (dbToLin(-pv[pLimGain]) - 1.0f) * pv[pOnLimit];
         const float makeLin = dbToLin(pv[pLimMakeup]);
         mixDly[0].push(dryL);
         mixDly[1].push(dryR);
         const float dryDL = mixDly[0].read(latF + 1.0f);
         const float dryDR = mixDly[1].read(latF + 1.0f);
-        const float uL = (dryDL * (1.0f - mixV) + x[0] * mixV) * outGain * makeLin;
-        const float uR = (dryDR * (1.0f - mixV) + x[1] * mixV) * outGain * makeLin;
+        const float uL = (dryDL * (1.0f - mixV) + x[0] * mixV) * outGain;
+        const float uR = (dryDR * (1.0f - mixV) + x[1] * mixV) * outGain;
         float y[2] = { uL * push, uR * push };
         hLimIn = std::max(hLimIn, std::max(std::abs(uL), std::abs(uR)));
 
@@ -845,18 +856,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             lo[ch] = juce::jlimit(-limCeil, limCeil, yd * limGs);
         }
 
-        // AUTO LEVEL: the loudness that went in (before the push) is matched by the loudness that comes out
-        {
-            limEnvIn += (0.5f * (uL * uL + uR * uR) - limEnvIn) * limAutoC;
-            limEnvOut += (0.5f * (lo[0] * lo[0] + lo[1] * lo[1]) - limEnvOut) * limAutoC;
-            const float gT = juce::jlimit(0.02f, 1.0f, std::sqrt((limEnvIn + 1.0e-9f) / (limEnvOut + 1.0e-9f)));
-            limAuto += (gT - limAuto) * 0.002f;
-        }
-        const float autoG = 1.0f + (limAuto - 1.0f) * pv[pOnLimit];
-
         for (int ch = 0; ch < 2; ++ch)
         {
-            const float o = lo[ch] * autoG;
+            const float o = lo[ch] * makeLin;
             io[ch][s] = o;
             peakOut[ch] = std::max(peakOut[ch], std::abs(o));
         }

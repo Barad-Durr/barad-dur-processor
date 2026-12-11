@@ -14,12 +14,13 @@ class PitchFormantT
 {
 public:
     static constexpr int N = NN;
-    static constexpr int OS = 4;
+    static constexpr int OS = 8;
     static constexpr int HOP = N / OS;
     static constexpr int kLat = N - 1;
 
     PitchFormantT()
     {
+        pkList.reserve((size_t) (N / 2 + 1));
         hann.resize(N);
         for (int i = 0; i < N; ++i)
             hann[(size_t) i] = 0.5f - 0.5f * std::cos(6.28318530718f * (float) i / (float) N);
@@ -77,9 +78,11 @@ private:
 
     // work buffers (interleaved re, im)
     std::vector<double> bufA = std::vector<double>(2 * N), bufB = std::vector<double>(2 * N);
+    std::vector<int> pkList = std::vector<int>(), peakOf = std::vector<int>(N / 2 + 1, 0);
+    std::vector<double> peakPh = std::vector<double>(N / 2 + 1, 0.0);
     std::vector<float> mag = std::vector<float>(N / 2 + 1), freq = std::vector<float>(N / 2 + 1),
                        env = std::vector<float>(N / 2 + 1), synW = std::vector<float>(N / 2 + 1),
-                       synF = std::vector<float>(N / 2 + 1), fin = std::vector<float>(N / 2 + 1);
+                       synF = std::vector<float>(N / 2 + 1), white = std::vector<float>(N / 2 + 1), fin = std::vector<float>(N / 2 + 1);
 
     void fft(std::vector<double>& a, bool inverse)
     {
@@ -157,12 +160,17 @@ private:
         // 3. move the fine structure (whitened spectrum) by the pitch ratio
         std::fill(synW.begin(), synW.end(), 0.0f);
         std::fill(synF.begin(), synF.end(), 0.0f);
+        for (int k = 0; k <= half; ++k)
+            white[(size_t) k] = mag[(size_t) k] / (env[(size_t) k] + 1.0e-9f);
         for (int idx = 0; idx <= half; ++idx)
         {
-            const int k = (int) std::lround((double) idx / P);
-            if (k < 0 || k > half) continue;
-            synW[(size_t) idx] = mag[(size_t) k] / (env[(size_t) k] + 1.0e-9f);
-            synF[(size_t) idx] = freq[(size_t) k] * P;
+            const double src = (double) idx / (double) P;               // fractional source bin: the lobes move smoothly
+            if (src > (double) half) continue;
+            const int k0 = (int) src;
+            const float fr = (float) (src - (double) k0);
+            const int k1 = std::min(half, k0 + 1);
+            synW[(size_t) idx] = white[(size_t) k0] * (1.0f - fr) + white[(size_t) k1] * fr;
+            synF[(size_t) idx] = freq[(size_t) std::min(half, (int) std::lround(src))] * P;
         }
 
         // 4. put the envelope back, moved by the formant ratio
@@ -184,15 +192,60 @@ private:
         }
         // keep the loudness of the frame (moving partials around would otherwise thin it out)
         const float norm = (float) std::sqrt((eIn + 1.0e-12) / (eOut + 1.0e-12));
+        // Phases. The partials (peaks of the spectrum) are followed like in a normal phase vocoder; every bin around a
+        // peak then keeps its phase relative to that peak ("phase locking"). That keeps each harmonic one clean
+        // sine-like line and removes the watery, phasey sound of a plain phase vocoder.
+        pkList.clear();
+        {
+            float mx = 0.0f;
+            for (int k = 0; k <= half; ++k) mx = std::max(mx, mag[(size_t) k]);
+            for (int k = 2; k <= half - 2; ++k)
+            {
+                const float m0 = mag[(size_t) k];
+                if (m0 > mag[(size_t) k - 1] && m0 >= mag[(size_t) k + 1] && m0 > mag[(size_t) k - 2]
+                    && m0 >= mag[(size_t) k + 2] && m0 > 1.0e-3f * mx)
+                    pkList.push_back(k);
+            }
+        }
+        if (P < 1.0f) pkList.clear();                 // phase locking only helps when the voice is moved up
+        const int nPk = (int) pkList.size();
+        if (nPk > 0)
+        {
+            int cur = 0;
+            for (int k = 0; k <= half; ++k)
+            {
+                while (cur + 1 < nPk && std::abs(k - pkList[(size_t) cur + 1]) < std::abs(k - pkList[(size_t) cur]))
+                    ++cur;
+                peakOf[(size_t) k] = pkList[(size_t) cur];
+            }
+            for (int i = 0; i < nPk; ++i)
+            {
+                const int pk = pkList[(size_t) i];
+                const int pOut = std::min(half, (int) std::lround((double) pk * P));
+                double tmp = (double) freq[(size_t) pk] * P - (double) pOut;
+                tmp = tmp * 6.28318530718 / OS + (double) pOut * expct;
+                sumPhase[(size_t) pOut] = (float) std::fmod((double) sumPhase[(size_t) pOut] + tmp, 6.28318530718);
+                peakPh[(size_t) pk] = (double) sumPhase[(size_t) pOut];
+            }
+        }
         for (int k = 0; k <= half; ++k)
         {
             const float m = fin[(size_t) k] * std::min(norm, 8.0f);
-            // synthesis phase
-            double tmp = (double) synF[(size_t) k] - (double) k;
-            tmp = tmp * 6.28318530718 / OS + (double) k * expct;
-            sumPhase[(size_t) k] += (float) tmp;
-            sumPhase[(size_t) k] = (float) std::fmod((double) sumPhase[(size_t) k], 6.28318530718);
-            const double ph = (double) sumPhase[(size_t) k];
+            double ph;
+            if (nPk > 0)
+            {
+                const int src = std::min(half, (int) std::lround((double) k / P));
+                const int pk = peakOf[(size_t) src];
+                ph = peakPh[(size_t) pk] + (double) lastPhase[(size_t) src] - (double) lastPhase[(size_t) pk];
+                sumPhase[(size_t) k] = (float) std::fmod(ph, 6.28318530718);
+            }
+            else
+            {
+                double tmp = (double) synF[(size_t) k] - (double) k;
+                tmp = tmp * 6.28318530718 / OS + (double) k * expct;
+                sumPhase[(size_t) k] = (float) std::fmod((double) sumPhase[(size_t) k] + tmp, 6.28318530718);
+                ph = (double) sumPhase[(size_t) k];
+            }
             bufA[(size_t) (2 * k)] = (double) m * std::cos(ph);
             bufA[(size_t) (2 * k + 1)] = (double) m * std::sin(ph);
         }
@@ -206,7 +259,7 @@ private:
         fft(bufA, true);
 
         // 5. window again and add to the output (Hann x Hann at 4x overlap sums to 1.5)
-        const float sc = 1.0f / ((float) N * 1.5f);
+        const float sc = 1.0f / ((float) N * (0.375f * OS));
         for (int n = 0; n < N; ++n)
         {
             const size_t slot = (size_t) ((T - N + 1 + n) & (N - 1));

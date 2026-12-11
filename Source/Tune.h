@@ -89,6 +89,8 @@ public:
             win[(size_t) j] = 0.5f - 0.5f * std::cos(6.28318531f * (float) j / (float) (2 * H));
         tmpl.assign((size_t) (H / 2 + 2), 0.0f);
         scoreBuf.assign((size_t) (2 * maxW + 8), 0.0f);
+        cumNew.assign((size_t) (2 * H + 2), 0.0);
+        cumPrev.assign((size_t) (2 * H + 2), 0.0);
         tmp.assign((size_t) (kN + maxPeriod / dec + 16), 0.0f);
         dn.assign((size_t) (maxPeriod / dec + 16), 1.0f);
     }
@@ -437,92 +439,139 @@ private:
         return ((c3 * f + c2) * f + c1) * f + y1;
     }
 
-    // One grain of the shifter. Grain k covers output positions [kH, kH + 2H) and reads the input at
-    // rate alpha (alpha > 1 raises the pitch). Its start in the input is chosen so that its first half
-    // continues the waveform of the previous grain, which keeps the voice smooth.
+    // The pitch change (in semitones) at output time t. It is a smooth curve: between two analysis frames the value
+    // slides, so a jump from one note to the next is a quick glide of a few milliseconds and not a hard step.
+    float shiftAt(long long t) const
+    {
+        if (infoCount == 0)
+            return 0.0f;
+        const int n = std::min(infoCount, (int) infoRing.size());
+        Info e1 = infoRing[(size_t) ((infoPos - 1) & 255)];
+        for (int i = 0; i < n; ++i)
+        {
+            const Info e0 = infoRing[(size_t) ((infoPos - 1 - i) & 255)];
+            if (e0.tc <= t)
+            {
+                const float s0 = e0.voiced ? e0.shift : 0.0f;
+                if (i == 0)
+                    return s0;
+                const float s1 = e1.voiced ? e1.shift : 0.0f;
+                const float span = (float) std::max<long long>(1, e1.tc - e0.tc);
+                const float f = std::max(0.0f, std::min(1.0f, (float) (t - e0.tc) / span));
+                return s0 + (s1 - s0) * f;
+            }
+            e1 = e0;
+        }
+        return 0.0f;
+    }
+
+    // Read positions of a grain: cum[j] = how far the read position has moved after j output samples.
+    // Two overlapping grains follow the same pitch curve, so in the overlap they carry the same waveform.
+    void buildCurve(long long gk, std::vector<double>& cum)
+    {
+        const int len = 2 * H;
+        const int step = 16;
+        double acc = 0.0;
+        float a0 = alphaFromShift(shiftAt(gk));
+        cum[0] = 0.0;
+        for (int j = 0; j < len; j += step)
+        {
+            const float a1 = alphaFromShift(shiftAt(gk + j + step));
+            for (int k = 0; k < step && j + k < len; ++k)
+            {
+                const float f = (float) k / (float) step;
+                acc += (double) (a0 + (a1 - a0) * f);
+                cum[(size_t) (j + k + 1)] = acc;
+            }
+            a0 = a1;
+        }
+    }
+
+    static float alphaFromShift(float st)
+    {
+        return std::max(1.0f / kMaxRatio, std::min(kMaxRatio, std::pow(2.0f, st / 12.0f)));
+    }
+
+    // One grain of the shifter. Grain k covers output positions [kH, kH + 2H) and reads the input along the pitch curve
+    // (alpha > 1 raises the pitch). Its start in the input is chosen so that its first half continues the waveform of
+    // the previous grain, which keeps the voice smooth.
     void placeGrain()
     {
         const long long gk = nextGrain;
         const Info inf = lookup(gk + H);
         const bool vc = inf.voiced;
-        float alpha = vc ? std::pow(2.0f, inf.shift / 12.0f) : 1.0f;
-        alpha = std::max(1.0f / kMaxRatio, std::min(kMaxRatio, alpha));
         const float P = std::max((float) minPeriod, std::min((float) maxPeriod, inf.period));
+        buildCurve(gk, cumNew);
 
         double s = (double) gk;
         if (haveGrain)
         {
-            const bool still = std::abs(alpha - 1.0f) < 1.0e-4f && std::abs(alphaPrev - 1.0f) < 1.0e-4f;
-            if (still)
-                s = sPrev + (double) H;
-            else
+            double sc = sPrev + cumPrev[(size_t) H];            // where the previous grain would be reading now
+            if (vc)
             {
-                double sc = sPrev + (double) H * (double) alphaPrev;
-                if (vc)
+                // keep the read position close to real time by jumping whole periods
+                for (int k = 0; k < 4; ++k)
                 {
-                    // keep the read position close to real time by jumping whole periods
-                    for (int k = 0; k < 4; ++k)
-                    {
-                        const double drift = sc - (double) gk;
-                        if (drift > 0.6 * (double) P) sc -= (double) P;
-                        else if (drift < -0.6 * (double) P) sc += (double) P;
-                        else break;
-                    }
-                    const int W = std::max(6, std::min(maxW, (int) (0.3f * P)));
-                    const int cnt = H / 2;
-                    for (int j = 0; j < cnt; ++j)
-                        tmpl[(size_t) j] = xlAt(sPrev + ((double) H + 2.0 * (double) j) * (double) alphaPrev);
-                    float eT = 1.0e-9f;
-                    for (int j = 0; j < cnt; ++j) eT += tmpl[(size_t) j] * tmpl[(size_t) j];
-
-                    float bestScore = -1.0e9f, sm1 = 0.0f, s0 = 0.0f, sp1 = 0.0f;
-                    int bestD = 0;
-                    std::vector<float>& sc2 = scoreBuf;
-                    sc2.assign((size_t) (2 * W + 1), -1.0e9f);
-                    for (int d = -W; d <= W; ++d)
-                    {
-                        const double base = sc + (double) d;
-                        float dot = 0.0f, eC = 1.0e-9f;
-                        for (int j = 0; j < cnt; ++j)
-                        {
-                            const float c = xlAt(base + 2.0 * (double) j * (double) alpha);
-                            dot += c * tmpl[(size_t) j];
-                            eC += c * c;
-                        }
-                        const float sco = dot / std::sqrt(eT * eC) - 0.02f * (float) std::abs(d) / (float) W;
-                        sc2[(size_t) (d + W)] = sco;
-                        if (sco > bestScore) { bestScore = sco; bestD = d; }
-                    }
-                    double frac = 0.0;
-                    if (bestD > -W && bestD < W)
-                    {
-                        sm1 = sc2[(size_t) (bestD - 1 + W)];
-                        s0 = sc2[(size_t) (bestD + W)];
-                        sp1 = sc2[(size_t) (bestD + 1 + W)];
-                        const float den = sm1 - 2.0f * s0 + sp1;
-                        if (std::abs(den) > 1.0e-9f)
-                            frac = std::max(-0.5, std::min(0.5, (double) (0.5f * (sm1 - sp1) / den)));
-                    }
-                    s = sc + (double) bestD + frac;
+                    const double drift = sc - (double) gk;
+                    if (drift > 0.6 * (double) P) sc -= (double) P;
+                    else if (drift < -0.6 * (double) P) sc += (double) P;
+                    else break;
                 }
-                else
-                    s = sc;
+                const int W = std::max(6, std::min(maxW, (int) (0.3f * P)));
+                const int cnt = H / 2;
+                for (int j = 0; j < cnt; ++j)
+                    tmpl[(size_t) j] = xlAt(sPrev + cumPrev[(size_t) (H + 2 * j)]);
+                float eT = 1.0e-9f;
+                for (int j = 0; j < cnt; ++j) eT += tmpl[(size_t) j] * tmpl[(size_t) j];
+
+                float bestScore = -1.0e9f;
+                int bestD = 0;
+                std::vector<float>& sc2 = scoreBuf;
+                sc2.assign((size_t) (2 * W + 1), -1.0e9f);
+                for (int d = -W; d <= W; ++d)
+                {
+                    const double base = sc + (double) d;
+                    float dot = 0.0f, eC = 1.0e-9f;
+                    for (int j = 0; j < cnt; ++j)
+                    {
+                        const float c = xlAt(base + cumNew[(size_t) (2 * j)]);
+                        dot += c * tmpl[(size_t) j];
+                        eC += c * c;
+                    }
+                    const float sco = dot / std::sqrt(eT * eC) - 0.02f * (float) std::abs(d) / (float) W;
+                    sc2[(size_t) (d + W)] = sco;
+                    if (sco > bestScore) { bestScore = sco; bestD = d; }
+                }
+                double frac = 0.0;
+                if (bestD > -W && bestD < W)
+                {
+                    const float sm1 = sc2[(size_t) (bestD - 1 + W)];
+                    const float s0 = sc2[(size_t) (bestD + W)];
+                    const float sp1 = sc2[(size_t) (bestD + 1 + W)];
+                    const float den = sm1 - 2.0f * s0 + sp1;
+                    if (std::abs(den) > 1.0e-9f)
+                        frac = std::max(-0.5, std::min(0.5, (double) (0.5f * (sm1 - sp1) / den)));
+                }
+                s = sc + (double) bestD + frac;
             }
+            else
+                s = sc;
             if (std::abs(s - (double) gk) > (double) maxPeriod + 2.0 * (double) maxW)
                 s = (double) gk;
         }
 
         for (int j = 0; j < 2 * H; ++j)
         {
-            const double p = s + (double) j * (double) alpha;
+            const double p = s + cumNew[(size_t) j];
             ola[(size_t) ((gk + j) & (long long) mask)] += inAt(p) * win[(size_t) j];
         }
 
+        std::swap(cumPrev, cumNew);
         sPrev = s;
-        alphaPrev = alpha;
         haveGrain = true;
         nextGrain += H;
     }
 
+    std::vector<double> cumNew, cumPrev;
     std::vector<float> scoreBuf;
 };
