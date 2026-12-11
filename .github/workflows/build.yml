@@ -17,7 +17,7 @@ jobs:
         include:
           - os: windows-latest
             name: Windows
-          - os: macos-14
+          - os: macos-15
             name: Mac
     runs-on: ${{ matrix.os }}
     name: Build for ${{ matrix.name }}
