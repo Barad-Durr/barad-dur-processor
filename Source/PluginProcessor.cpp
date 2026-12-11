@@ -70,7 +70,6 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 
     for (int ch = 0; ch < 2; ++ch)
     {
-        flgBuf[ch].prepare((int) (fs * 0.03f) + 8);
         chBuf[ch].prepare((int) (fs * 0.1f) + 8);
         dlyBuf[ch].prepare((int) (fs * 1.2f) + 8);
         verbPre[ch].prepare((int) (fs * 0.25f) + 8);
@@ -93,6 +92,7 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         { mixDly[ch].prepare(tune.latency() + ghostLat + 16); ghostDly[ch].prepare(ghostLat + 16); limDly[ch].prepare(limLook + 8); }
     punchFast = punchSlow = 0.0f;
     satChain.prepare(sr);
+    flanger.prepare(sr);
     dEnvIn = dEnvOut = 0.0f; dGainSm = 1.0f; dSumIn = dSumOut = 0.0f;
     verb.prepare(sr, 1.8f);
     verbCosmic.prepare(sr);
@@ -115,7 +115,8 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     envHigh = envFull = 0.0f; dessG = 1.0f;
     crushCount = 0;
     stutWrite = 0; stutStart = 0; stutLen = 1; stutPos = 0; stutWasOn = false;
-    helPhase = panPhase = uwPhase = flgPhase = chPhase = 0.0f;
+    helPhase = panPhase = uwPhase = chPhase = 0.0f;
+    flanger.reset();
     dblPh1 = 0.0f; dblPh2 = 0.37f;
     ghoHp = 0.0f;
     env = 0.0f; envG = 0.0f;
@@ -247,7 +248,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float latF = (float) (tune.latency() + (ghostActive ? ghostLat : 0));
 
     const float satAmt = tgt(pSat);
-    const float satTrim = dbToLin(-3.5f * satAmt);   // the exciter lifts the level, this takes most of it back
+    const float satTrim = dbToLin(-2.0f * satAmt);   // the lift adds a little level, this takes most of it back
 
     TuneSettings ts;
     ts.retune = tgt(pTuneRetune);
@@ -415,10 +416,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         cpkOut = std::max(cpkOut, std::max(std::abs(x[0]), std::abs(x[1])));
 
         sv[0] = x[0]; sv[1] = x[1];
-        // ---- 3b. saturation: compander exciter (sandy air, body) + smooth console saturation ----
-        // Same chain idea as the Abbey Road console: the voice goes through a band compander that
-        // lifts quiet detail (breath, grit, body), then a soft symmetric saturator that thickens it.
-        // The saturator always follows the voice level, so even 100% stays smooth, never crunchy.
+        // ---- 3b. saturation: clean band "compander" (sandy air, close presence, fat body), no clipping at all ----
         if (satAmt > 0.002f)
         {
             satChain.process(x, satAmt);
@@ -464,7 +462,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         advance(helPhase, 6.0f * std::pow(8.0f, pv[pSpeed]) / fs);
         advance(panPhase, speedHz * 0.25f / fs);
         advance(uwPhase, (0.3f + speedHz * 0.1f) / fs);
-        advance(flgPhase, pv[pFlgRate] / fs);
+        flanger.tick(pv[pFlgMix]);
         advance(chPhase, pv[pChRate] / fs);
         advance(dblPh1, 0.31f / fs);
         advance(dblPh2, 0.43f / fs);
@@ -515,7 +513,6 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         stutWasOn = stutOn;
 
         const float flgMix = pv[pFlgMix];
-        const float flgFb = pv[pFlgFb] * 0.93f;
         dSumIn = dSumOut = 0.0f;
 
         for (int ch = 0; ch < 2; ++ch)
@@ -545,15 +542,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (und > 0.001f)
                 v = uwFilter.processSample(ch, v);
 
-            // flanger: a comb filter that sweeps up and down, with positive feedback for the jet whoosh
+            // flanger: wide jet flanger, left and right sweep against each other
             if (flgMix > 0.001f)
-            {
-                const float lfo = 0.5f + 0.5f * std::sin(kTwoPi * (flgPhase + 0.06f * (float) ch));
-                const float d = (0.0003f + 0.0062f * pv[pFlgDepth] * lfo) * fs;
-                const float delayed = flgBuf[ch].read(d);
-                flgBuf[ch].push(v + delayed * flgFb);
-                v = (v + delayed * flgMix) / (1.0f + 0.45f * flgMix);
-            }
+                v = flanger.run(ch, v, flgMix);
 
             // helicopter
             if (heliAmt > 0.001f)
@@ -797,6 +788,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     outPeak[1].store(peakOut[1]);
     inPeak.store(peakIn);
     compGR.store(minComp);
+    for (int b = 0; b < 3; ++b)
+        satLift[b].store(satAmt > 0.002f ? 20.0f * std::log10(1.0f + satChain.band[b].gSm) : 0.0f);
     dessGR.store(20.0f * std::log10(std::max(minDess, 1.0e-4f)));
     limGR.store(20.0f * std::log10(std::max(minLim, 1.0e-4f)));
     gateOpen.store(gOpen ? 1.0f : 0.0f);

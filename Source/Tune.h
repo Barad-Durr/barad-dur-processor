@@ -343,10 +343,13 @@ private:
             const float tol = s.flex * 0.5f;
             const float dev = (float) target - midi;
             const float devFlex = dev - std::max(-tol, std::min(tol, dev));
-            const float wanted = devFlex * s.amount;
+            // a stronger feel: the AMOUNT knob reaches nearly full correction well before the end
+            const float amtEff = 1.0f - std::pow(1.0f - std::max(0.0f, std::min(1.0f, s.amount)), 1.9f);
+            const float wanted = devFlex * amtEff;
 
+            // SPEED: left = slow and natural (about 60 ms), the middle already follows the vibrato, right = instant
             float tauRet = (1.0f - s.retune);
-            tauRet = tauRet * tauRet * 0.35f + s.humanize * 0.15f;
+            tauRet = tauRet * tauRet * tauRet * 0.06f + s.humanize * 0.15f;
             const float dt = (float) kHop / fs;
             const float alpha = tauRet < 1.0e-4f ? 1.0f : 1.0f - std::exp(-dt / tauRet);
 

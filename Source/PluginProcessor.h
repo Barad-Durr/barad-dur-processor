@@ -7,6 +7,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "Params.h"
 #include "Dsp.h"
+#include "Flanger.h"
 #include "Tune.h"
 #include "RevVerb.h"
 #include "Sat.h"
@@ -55,6 +56,7 @@ public:
     std::atomic<float> compGR { 0.0f };      // dB, <= 0
     std::atomic<float> dessGR { 0.0f };      // dB, <= 0
     std::atomic<float> limGR { 0.0f };       // dB, <= 0
+    std::atomic<float> satLift[3] { { 0.0f }, { 0.0f }, { 0.0f } };   // dB lifted in body / presence / air
     std::atomic<float> gateOpen { 1.0f };    // 1 = open
     std::atomic<float> ghostSwell { 1.0f };
 
@@ -114,8 +116,7 @@ private:
     float uwPhase = 0.0f;
 
     // flanger
-    DelayBuf flgBuf[2];
-    float flgPhase = 0.0f;
+    JetFlanger flanger;
 
     // helicopter / stutter
     float helPhase = 0.0f;

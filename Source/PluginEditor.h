@@ -101,6 +101,9 @@ private:
     float uiPhase = 0.0f;
     float uiComp = 0.0f, uiDess = 0.0f, uiLim = 0.0f;
     float tuneCenter = 60.0f;
+    juce::Image frameImg;                 // the metal frame, drawn once
+    float satHist[3][160] = {};           // SATURATE screen: how much each band was lifted, over time
+    int satHistPos = 0;
 
     // voice "hits" that start the delay / reverb pictures
     struct Hit { float born, strength; };
@@ -109,6 +112,38 @@ private:
 
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenView)
+};
+
+// The little "rack meter" under the knobs on pages that would otherwise be half empty:
+// level meters, gain-reduction meters with a dB scale, the saturation lift, ...
+class MeterModule : public juce::Component
+{
+public:
+    explicit MeterModule(BaradProcessor& p) : proc(p) { setInterceptsMouseClicks(false, false); }
+    void setPage(int pg);
+    int rowCount() const;            // 0 = this page has no meter
+    int wantedHeight() const;
+    void tick();                     // 30 times a second
+    void paint(juce::Graphics&) override;
+
+private:
+    struct Row
+    {
+        juce::String name, text;
+        float v = 0.0f, hold = -1.0f;      // 0..1
+        int scale = 0;                      // 0 = level -60..0, 1 = GR 24 dB, 2 = GR 12 dB, 3 = lift 9 dB
+        bool pink = false;
+        float marker = -1.0f;               // 0..1, e.g. the gate threshold
+    };
+    void buildRows(std::vector<Row>& rows) const;
+    static float lvl(float lin) { return juce::jlimit(0.0f, 1.0f, (20.0f * std::log10(std::max(lin, 1.0e-5f)) + 60.0f) / 60.0f); }
+
+    BaradProcessor& proc;
+    int page = PgHome;
+    float inS = 0.0f, outS[2] = { 0.0f, 0.0f }, grS = 0.0f, lift[3] = { 0.0f, 0.0f, 0.0f };
+    float hold[3] = { 0.0f, 0.0f, 0.0f };
+    int holdT[3] = { 0, 0, 0 };
+    bool gateOpen = true;
 };
 
 // The glowing ON / OFF lamp on top of a section tab.
@@ -161,6 +196,7 @@ private:
     std::vector<std::unique_ptr<KnobControl>> knobs;      // one slot per parameter (empty for switches)
 
     ScreenView screen;
+    MeterModule meters { baradProc };
 
     juce::Image cache;
     int page = PgHome;
