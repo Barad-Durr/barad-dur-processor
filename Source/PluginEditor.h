@@ -75,6 +75,7 @@ private:
     void paintDrive(juce::Graphics&, juce::Rectangle<float>);
     void paintCrush(juce::Graphics&, juce::Rectangle<float>);
     void paintStereo(juce::Graphics&, juce::Rectangle<float>);
+    void paintSfx(juce::Graphics&, juce::Rectangle<float>);
     void paintChop(juce::Graphics&, juce::Rectangle<float>);
     void paintUnder(juce::Graphics&, juce::Rectangle<float>);
     void paintDelay(juce::Graphics&, juce::Rectangle<float>);
@@ -101,8 +102,30 @@ private:
     float uiComp = 0.0f, uiDess = 0.0f, uiLim = 0.0f;
     float tuneCenter = 60.0f;
 
+    // voice "hits" that start the delay / reverb pictures
+    struct Hit { float born, strength; };
+    std::vector<Hit> hits;
+    float uiTime = 0.0f, hitSlow = 0.0f, lastHit = -10.0f;
+
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenView)
+};
+
+// The glowing ON / OFF lamp on top of a section tab.
+class PowerLed : public juce::Component
+{
+public:
+    PowerLed(BaradProcessor& p, int paramIndex, juce::Component* tabToRepaint);
+    void paint(juce::Graphics&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void refresh();
+    bool isOn() const { return on; }
+
+private:
+    BaradProcessor& proc;
+    int index;
+    juce::Component* tab;
+    bool on = true;
 };
 
 class BaradEditor : public juce::AudioProcessorEditor, private juce::Timer
@@ -126,11 +149,13 @@ private:
     NeonLookAndFeel lnf;
 
     std::vector<std::unique_ptr<juce::TextButton>> tabs;
+    std::vector<std::unique_ptr<PowerLed>> leds;                 // one per tab (empty for HOME / PRESETS)
     std::vector<std::unique_ptr<juce::TextButton>> presetButtons;
     std::vector<std::unique_ptr<juce::TextButton>> keyBtns;      // TUNE page: 12 keys
     std::vector<std::unique_ptr<juce::TextButton>> scaleBtns;    // TUNE page: 7 scales
     void setParamValue(int index, float value);
-    std::unique_ptr<KnobControl> homeTune;      // HOME page: a second TUNE knob (same setting as the TUNE page AMOUNT)
+    std::unique_ptr<juce::ToggleButton> pingBtn;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> pingAtt;
     std::unique_ptr<juce::ToggleButton> listenBtn;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> listenAtt;
     std::vector<std::unique_ptr<KnobControl>> knobs;      // one slot per parameter (empty for switches)

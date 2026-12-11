@@ -8,6 +8,9 @@
 #include "Params.h"
 #include "Dsp.h"
 #include "Tune.h"
+#include "RevVerb.h"
+#include "Sat.h"
+#include "Cosmos.h"
 
 class BaradProcessor : public juce::AudioProcessor
 {
@@ -58,6 +61,7 @@ public:
     static constexpr int kHist = 128;
     static constexpr int kScope = 512;
     std::array<std::atomic<float>, kHist> histPeak {};
+    std::array<std::atomic<float>, kHist> histCompIn {}, histCompOut {};   // voice before / after the compressor
     std::atomic<int> histPos { 0 };
     std::array<std::atomic<float>, kScope> scopeL {};
     std::array<std::atomic<float>, kScope> scopeR {};
@@ -90,10 +94,11 @@ private:
     float punchFast = 0.0f, punchSlow = 0.0f;
     DelayBuf mixDly[2];
 
-    // saturation (warm tube/transformer style with extra top and body)
-    Biquad satPre[2], satFat[2], satDePre[2], satDeFat[2], satPost[2];
-    float satPrev[2] = { 0.0f, 0.0f }, satDcX[2] = { 0.0f, 0.0f }, satDcY[2] = { 0.0f, 0.0f };
-    float satLastAmt = -1.0f;
+    // saturation: compander exciter + console saturator (Abbey Road style chain)
+    SatChain satChain;
+
+    // drive level matching
+    float dEnvIn = 0.0f, dEnvOut = 0.0f, dGainSm = 1.0f, dSumIn = 0.0f, dSumOut = 0.0f;
 
     // de-esser
     Biquad dessLp[2];
@@ -135,7 +140,12 @@ private:
     // reverb + ghost
     DelayBuf verbPre[2];
     Allpass verbAp1[2], verbAp2[2];
-    FDN8 verb, ghostFdn;
+    FDN8 verb;
+    CosmicVerb verbCosmic;
+    ReverseVerb ghostRev;
+    DelayBuf ghostDly[2];
+    int ghostLat = 0;
+    bool ghostActive = false;
     float ghoHp = 0.0f;
 
     // envelopes
@@ -143,11 +153,13 @@ private:
     float envG = 0.0f;
 
     // limiter
-    float limG = 1.0f;
+    float limG = 1.0f, limGs = 1.0f;
+    int limLook = 72;
+    DelayBuf limDly[2];
 
     // meters
     int scopeCount = 0, histCount = 0;
-    float histMax = 0.0f;
+    float histMax = 0.0f, cpkIn = 0.0f, cpkOut = 0.0f;
 
     void loadEffective(float* v) const;
 

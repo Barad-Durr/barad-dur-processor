@@ -7,8 +7,10 @@
 #include <vector>
 
 // Pitch correction ("auto-tune"): finds the pitch of the voice, picks the nearest note of the chosen
-// key and scale, and moves the voice to it with a pitch-synchronous overlap-add (PSOLA) shifter.
-// It works on the middle (mono) part of the voice and leaves the stereo sides alone.
+// key and scale, and moves the voice to it. The mover is a resampling shifter whose overlapping grains
+// are lined up by waveform matching (WSOLA), so a wrong pitch estimate cannot make the voice rough, and
+// when no shift is needed the voice passes through untouched. It works on the middle (mono) part of
+// the voice and leaves the stereo sides alone.
 struct TuneSettings
 {
     float retune = 1.0f;     // 0..1, 1 = instant (hard tune)
@@ -37,22 +39,33 @@ public:
         fs = (float) sampleRate;
         dec = std::max(1, (int) std::lround(fs / 24000.0f));
         minPeriod = std::max(8, (int) (fs / 900.0f));
-        maxPeriod = std::max(minPeriod + 16, (int) (fs / 70.0f));
-        kLat = (int) std::ceil(3.2f * (float) maxPeriod) + 64;
+        maxPeriod = std::max(minPeriod + 16, (int) (fs / 75.0f));
+        H = std::max(64, (int) std::lround(0.012f * fs));
+        H += H & 1;
+        maxW = std::max(16, (int) (0.3f * (float) maxPeriod) + 8);
+        kLat = maxPeriod + maxW + (int) std::ceil(2.0f * (float) H * kMaxRatio) + 32;
 
         int size = 1;
-        while (size < 8 * maxPeriod + 2 * kLat)
+        while (size < 2 * kLat + 4 * H)
             size <<= 1;
         mask = size - 1;
         inL.assign((size_t) size, 0.0f);
         inR.assign((size_t) size, 0.0f);
         inM.assign((size_t) size, 0.0f);
+        xl.assign((size_t) size, 0.0f);
         ola.assign((size_t) size, 0.0f);
 
-        decBuf.assign(4096, 0.0f);
-        tmp.assign((size_t) (512 + maxPeriod / dec + 8), 0.0f);
-        dn.assign((size_t) (maxPeriod / dec + 8), 1.0f);
+        win.assign((size_t) (2 * H), 0.0f);
+        for (int j = 0; j < 2 * H; ++j)
+            win[(size_t) j] = 0.5f - 0.5f * std::cos(6.28318531f * (float) j / (float) (2 * H));
+        tmpl.assign((size_t) (H / 2 + 2), 0.0f);
+        scoreBuf.assign((size_t) (2 * maxW + 8), 0.0f);
 
+        decBuf.assign(4096, 0.0f);
+        tmp.assign((size_t) (kN + maxPeriod / dec + 16), 0.0f);
+        dn.assign((size_t) (maxPeriod / dec + 16), 1.0f);
+
+        lpA = 1.0f - std::exp(-6.28318531f * 1200.0f / fs);
         reset();
     }
 
@@ -63,6 +76,7 @@ public:
         std::fill(inL.begin(), inL.end(), 0.0f);
         std::fill(inR.begin(), inR.end(), 0.0f);
         std::fill(inM.begin(), inM.end(), 0.0f);
+        std::fill(xl.begin(), xl.end(), 0.0f);
         std::fill(ola.begin(), ola.end(), 0.0f);
         std::fill(decBuf.begin(), decBuf.end(), 0.0f);
         w = 0;
@@ -70,7 +84,11 @@ public:
         decAcc = 0.0f;
         decCount = 0;
         hopCount = 0;
-        psNext = 0.0;
+        lp1 = lp2 = 0.0f;
+        nextGrain = 0;
+        haveGrain = false;
+        sPrev = 0.0;
+        alphaPrev = 1.0f;
         voiced = false;
         voicedRun = 0;
         unvoicedRun = 0;
@@ -79,8 +97,8 @@ public:
         shiftSm = 0.0f;
         shiftTotal = 0.0f;
         lastTarget = -1;
-        wMix = 0.0f;
-        wTarget = 0.0f;
+        infoCount = 0;
+        infoPos = 0;
         for (auto& v : histIn) v.store(0.0f);
         for (auto& v : histOut) v.store(0.0f);
     }
@@ -93,6 +111,9 @@ public:
         inL[wi] = l;
         inR[wi] = r;
         inM[wi] = m;
+        lp1 += (m - lp1) * lpA;
+        lp2 += (lp1 - lp2) * lpA;
+        xl[wi] = lp2;
         ++w;
 
         decAcc += m;
@@ -111,8 +132,8 @@ public:
         }
 
         const long long rpos = w - 1 - (long long) kLat;
-        while (psNext <= (double) rpos + (double) maxPeriod)
-            placeGrain(s);
+        while (nextGrain <= rpos)
+            placeGrain();
 
         const size_t ri = (size_t) (rpos & (long long) mask);
         const float wet = ola[ri];
@@ -120,22 +141,28 @@ public:
         const float dl = inL[ri], dr = inR[ri];
         const float dm = 0.5f * (dl + dr);
 
-        const float slew = 1.0f / (0.005f * fs);
-        wMix += std::max(-slew, std::min(slew, wTarget - wMix));
-
-        l = dl + wMix * (wet - dm);
-        r = dr + wMix * (wet - dm);
+        l = dl + (wet - dm);
+        r = dr + (wet - dm);
     }
 
 private:
-    float fs = 48000.0f;
-    int dec = 2, minPeriod = 53, maxPeriod = 686, kLat = 2300, mask = 16383;
+    static constexpr int kN = 400;                 // pitch detector window (at the decimated rate)
+    static constexpr float kMaxRatio = 1.28f;      // never move more than about 4 semitones
 
-    std::vector<float> inL, inR, inM, ola, decBuf, tmp, dn;
+    struct Info { long long tc = 0; bool voiced = false; float shift = 0.0f; float period = 240.0f; };
+
+    float fs = 48000.0f;
+    int dec = 2, minPeriod = 53, maxPeriod = 640, kLat = 2400, mask = 16383, H = 576, maxW = 200;
+
+    std::vector<float> inL, inR, inM, xl, ola, win, tmpl, decBuf, tmp, dn;
     long long w = 0, dw = 0;
-    float decAcc = 0.0f;
+    float decAcc = 0.0f, lp1 = 0.0f, lp2 = 0.0f, lpA = 0.1f;
     int decCount = 0, hopCount = 0;
-    double psNext = 0.0;
+
+    long long nextGrain = 0;
+    bool haveGrain = false;
+    double sPrev = 0.0;
+    float alphaPrev = 1.0f;
 
     bool voiced = false;
     int voicedRun = 0, unvoicedRun = 0;
@@ -143,8 +170,9 @@ private:
     float periodHist[3] = { 240.0f, 240.0f, 240.0f };
     float shiftSm = 0.0f, shiftTotal = 0.0f;
     int lastTarget = -1;
-    float wMix = 0.0f, wTarget = 0.0f;
-    float fmtSt = 0.0f;
+
+    std::array<Info, 256> infoRing {};
+    int infoPos = 0, infoCount = 0;
 
 public:
     static bool allowed(int pc, int key, int scale)
@@ -163,15 +191,31 @@ public:
     }
 
 private:
+    Info lookup(long long t) const
+    {
+        if (infoCount == 0)
+            return Info();
+        const int n = std::min(infoCount, (int) infoRing.size());
+        Info e = infoRing[(size_t) ((infoPos - 1) & 255)];
+        for (int i = 0; i < n; ++i)
+        {
+            e = infoRing[(size_t) ((infoPos - 1 - i) & 255)];
+            if (e.tc <= t)
+                return e;
+        }
+        return e;
+    }
+
     void analyse(const TuneSettings& s)
     {
-        const int N = 512;
+        const int N = kN;
         const int maxLag = std::max(8, maxPeriod / dec);
         const int minLag = std::max(2, minPeriod / dec);
         const int total = N + maxLag + 2;
 
         bool found = false;
         float foundPeriod = period;
+        float centreBack = (float) (total / 2 * dec);
 
         if (dw >= (long long) total && (int) tmp.size() >= total && (int) dn.size() > maxLag + 1)
         {
@@ -183,7 +227,7 @@ private:
                 e += tmp[(size_t) i] * tmp[(size_t) i];
             e /= (float) N;
 
-            if (e > 1.0e-6f)
+            if (e > 1.0e-7f)
             {
                 float run = 0.0f;
                 dn[0] = 1.0f;
@@ -222,12 +266,30 @@ private:
                         best = bi;
                 }
 
+                // stay with the pitch we already follow when the detector jumps an octave
+                if (best >= 0 && voicedRun > 0)
+                {
+                    const float prevLag = period / (float) dec;
+                    if (std::abs(std::log2((float) best / prevLag)) > 0.35f)
+                    {
+                        const int lo = std::max(minLag, (int) (prevLag * 0.9f));
+                        const int hi = std::min(maxLag - 1, (int) (prevLag * 1.1f) + 1);
+                        int bi = -1;
+                        float mn = 1.0e9f;
+                        for (int tau = lo; tau <= hi; ++tau)
+                            if (dn[(size_t) tau] < mn) { mn = dn[(size_t) tau]; bi = tau; }
+                        if (bi > 0 && mn < 0.25f)
+                            best = bi;
+                    }
+                }
+
                 if (best >= 1 && best + 1 <= maxLag)
                 {
                     const float a = dn[(size_t) best - 1], b = dn[(size_t) best], c = dn[(size_t) best + 1];
                     const float den = a - 2.0f * b + c;
                     const float delta = std::abs(den) > 1.0e-9f ? 0.5f * (a - c) / den : 0.0f;
                     foundPeriod = ((float) best + std::max(-1.0f, std::min(1.0f, delta))) * (float) dec;
+                    centreBack = (float) (total - (N + best) / 2) * (float) dec;
                     found = true;
                 }
             }
@@ -303,9 +365,14 @@ private:
             shiftTotal = 0.0f;
         }
 
-        fmtSt = std::max(-8.0f, std::min(8.0f, s.formantSt));
-        const bool needShift = voiced && (std::abs(shiftTotal) > 0.02f || std::abs(fmtSt) > 0.05f);
-        wTarget = needShift ? 1.0f : 0.0f;
+        Info inf;
+        inf.tc = w - 1 - (long long) centreBack;
+        inf.voiced = voiced;
+        inf.shift = shiftTotal;
+        inf.period = period;
+        infoRing[(size_t) (infoPos & 255)] = inf;
+        ++infoPos;
+        infoCount = std::min(infoCount + 1, 256);
 
         const int hp = histPos.load();
         histIn[(size_t) hp].store(midiIn);
@@ -313,52 +380,115 @@ private:
         histPos.store((hp + 1) % kHistN);
     }
 
-    void placeGrain(const TuneSettings&)
+    float xlAt(double p) const
     {
-        const bool shifting = voiced && (std::abs(shiftTotal) > 0.02f || std::abs(fmtSt) > 0.05f);
-        const float ratio = voiced ? std::pow(2.0f, shiftTotal / 12.0f) : 1.0f;
-        const float fr = voiced ? std::pow(2.0f, fmtSt / 12.0f) : 1.0f;
-        float tin = voiced ? period : 0.008f * fs;
-        tin = std::max((float) minPeriod, std::min((float) maxPeriod, tin));
-        const float tout = std::max(tin * 0.25f, std::min(tin * 4.0f, tin / ratio));
-
-        const double t = psNext;
-        long long c = (long long) std::llround(t);
-        if (shifting)
-        {
-            const long long lo = (long long) std::floor(t - 0.5 * tin);
-            const long long hi = (long long) std::ceil(t + 0.5 * tin);
-            float bestV = -1.0e9f;
-            for (long long k = lo; k <= hi; ++k)
-            {
-                const float v = inM[(size_t) ((k - 1) & (long long) mask)]
-                              + 2.0f * inM[(size_t) (k & (long long) mask)]
-                              + inM[(size_t) ((k + 1) & (long long) mask)];
-                if (v > bestV) { bestV = v; c = k; }
-            }
-        }
-
-        const int h = (int) std::ceil(tin);
-        const long long psInt = (long long) std::llround(t);
-        const double frac = (double) psInt - t;
-        const float gain = tout / tin;
-        const long long newest = w - 2;
-
-        for (int o = -h; o <= h; ++o)
-        {
-            const float u = (float) o + (float) frac;
-            if (std::abs(u) >= (float) h)
-                continue;
-            const float win = 0.5f + 0.5f * std::cos(3.14159265f * u / (float) h);
-            const double src = (double) c + (double) u * (double) fr;
-            long long i0 = (long long) std::floor(src);
-            const float f = (float) (src - (double) i0);
-            if (i0 > newest) { i0 = newest; }
-            const float a = inM[(size_t) (i0 & (long long) mask)];
-            const float b = inM[(size_t) ((i0 + 1) & (long long) mask)];
-            ola[(size_t) ((psInt + o) & (long long) mask)] += (a + (b - a) * f) * win * gain;
-        }
-
-        psNext += (double) tout;
+        const long long i0 = (long long) std::floor(p);
+        const float f = (float) (p - (double) i0);
+        const float a = xl[(size_t) (i0 & (long long) mask)];
+        const float b = xl[(size_t) ((i0 + 1) & (long long) mask)];
+        return a + (b - a) * f;
     }
+
+    float inAt(double p) const
+    {
+        const long long i0 = (long long) std::floor(p);
+        const float f = (float) (p - (double) i0);
+        const float y0 = inM[(size_t) ((i0 - 1) & (long long) mask)];
+        const float y1 = inM[(size_t) (i0 & (long long) mask)];
+        const float y2 = inM[(size_t) ((i0 + 1) & (long long) mask)];
+        const float y3 = inM[(size_t) ((i0 + 2) & (long long) mask)];
+        const float c1 = 0.5f * (y2 - y0);
+        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * f + c2) * f + c1) * f + y1;
+    }
+
+    // One grain of the shifter. Grain k covers output positions [kH, kH + 2H) and reads the input at
+    // rate alpha (alpha > 1 raises the pitch). Its start in the input is chosen so that its first half
+    // continues the waveform of the previous grain, which keeps the voice smooth.
+    void placeGrain()
+    {
+        const long long gk = nextGrain;
+        const Info inf = lookup(gk + H);
+        const bool vc = inf.voiced;
+        float alpha = vc ? std::pow(2.0f, inf.shift / 12.0f) : 1.0f;
+        alpha = std::max(1.0f / kMaxRatio, std::min(kMaxRatio, alpha));
+        const float P = std::max((float) minPeriod, std::min((float) maxPeriod, inf.period));
+
+        double s = (double) gk;
+        if (haveGrain)
+        {
+            const bool still = std::abs(alpha - 1.0f) < 1.0e-4f && std::abs(alphaPrev - 1.0f) < 1.0e-4f;
+            if (still)
+                s = sPrev + (double) H;
+            else
+            {
+                double sc = sPrev + (double) H * (double) alphaPrev;
+                if (vc)
+                {
+                    // keep the read position close to real time by jumping whole periods
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        const double drift = sc - (double) gk;
+                        if (drift > 0.6 * (double) P) sc -= (double) P;
+                        else if (drift < -0.6 * (double) P) sc += (double) P;
+                        else break;
+                    }
+                    const int W = std::max(6, std::min(maxW, (int) (0.3f * P)));
+                    const int cnt = H / 2;
+                    for (int j = 0; j < cnt; ++j)
+                        tmpl[(size_t) j] = xlAt(sPrev + ((double) H + 2.0 * (double) j) * (double) alphaPrev);
+                    float eT = 1.0e-9f;
+                    for (int j = 0; j < cnt; ++j) eT += tmpl[(size_t) j] * tmpl[(size_t) j];
+
+                    float bestScore = -1.0e9f, sm1 = 0.0f, s0 = 0.0f, sp1 = 0.0f;
+                    int bestD = 0;
+                    std::vector<float>& sc2 = scoreBuf;
+                    sc2.assign((size_t) (2 * W + 1), -1.0e9f);
+                    for (int d = -W; d <= W; ++d)
+                    {
+                        const double base = sc + (double) d;
+                        float dot = 0.0f, eC = 1.0e-9f;
+                        for (int j = 0; j < cnt; ++j)
+                        {
+                            const float c = xlAt(base + 2.0 * (double) j * (double) alpha);
+                            dot += c * tmpl[(size_t) j];
+                            eC += c * c;
+                        }
+                        const float sco = dot / std::sqrt(eT * eC) - 0.02f * (float) std::abs(d) / (float) W;
+                        sc2[(size_t) (d + W)] = sco;
+                        if (sco > bestScore) { bestScore = sco; bestD = d; }
+                    }
+                    double frac = 0.0;
+                    if (bestD > -W && bestD < W)
+                    {
+                        sm1 = sc2[(size_t) (bestD - 1 + W)];
+                        s0 = sc2[(size_t) (bestD + W)];
+                        sp1 = sc2[(size_t) (bestD + 1 + W)];
+                        const float den = sm1 - 2.0f * s0 + sp1;
+                        if (std::abs(den) > 1.0e-9f)
+                            frac = std::max(-0.5, std::min(0.5, (double) (0.5f * (sm1 - sp1) / den)));
+                    }
+                    s = sc + (double) bestD + frac;
+                }
+                else
+                    s = sc;
+            }
+            if (std::abs(s - (double) gk) > (double) maxPeriod + 2.0 * (double) maxW)
+                s = (double) gk;
+        }
+
+        for (int j = 0; j < 2 * H; ++j)
+        {
+            const double p = s + (double) j * (double) alpha;
+            ola[(size_t) ((gk + j) & (long long) mask)] += inAt(p) * win[(size_t) j];
+        }
+
+        sPrev = s;
+        alphaPrev = alpha;
+        haveGrain = true;
+        nextGrain += H;
+    }
+
+    std::vector<float> scoreBuf;
 };

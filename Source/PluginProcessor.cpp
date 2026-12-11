@@ -84,23 +84,26 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     }
     dblBuf.prepare((int) (fs * 0.1f) + 8);
     tune.prepare(sr);
-    setLatencySamples(tune.latency());
+    limLook = std::max(16, (int) std::lround(0.0015 * sr));
+    ghostRev.prepare(sr);
+    ghostLat = ghostRev.latency();
+    ghostActive = false;
+    setLatencySamples(tune.latency() + limLook);
     for (int ch = 0; ch < 2; ++ch)
-        mixDly[ch].prepare(tune.latency() + 16);
+        { mixDly[ch].prepare(tune.latency() + ghostLat + 16); ghostDly[ch].prepare(ghostLat + 16); limDly[ch].prepare(limLook + 8); }
     punchFast = punchSlow = 0.0f;
-    for (int ch = 0; ch < 2; ++ch)
-    {
-        satPre[ch].reset(); satFat[ch].reset(); satDePre[ch].reset(); satDeFat[ch].reset(); satPost[ch].reset();
-        satPrev[ch] = satDcX[ch] = satDcY[ch] = 0.0f;
-    }
-    satLastAmt = -1.0f;
+    satChain.prepare(sr);
+    dEnvIn = dEnvOut = 0.0f; dGainSm = 1.0f; dSumIn = dSumOut = 0.0f;
     verb.prepare(sr, 1.8f);
-    ghostFdn.prepare(sr, 3.2f);
+    verbCosmic.prepare(sr);
+    ghostRev.reset();
 
     fftPos = 0;
     specSm.fill(-120.0f);
     for (auto& v : spectrum) v.store(-120.0f);
     for (auto& v : histPeak) v.store(0.0f);
+    for (auto& v : histCompIn) v.store(0.0f);
+    for (auto& v : histCompOut) v.store(0.0f);
     for (auto& v : scopeL) v.store(0.0f);
     for (auto& v : scopeR) v.store(0.0f);
 
@@ -117,9 +120,9 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     ghoHp = 0.0f;
     env = 0.0f; envG = 0.0f;
     relCoef = std::exp(-1.0f / (0.25f * fs));
-    limG = 1.0f;
+    limG = 1.0f; limGs = 1.0f;
     dlyTimeSm = 0.32f * fs;
-    scopeCount = 0; histCount = 0; histMax = 0.0f;
+    scopeCount = 0; histCount = 0; histMax = 0.0f; cpkIn = cpkOut = 0.0f;
 
     juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) samplesPerBlock, 2 };
     uwFilter.prepare(spec);
@@ -166,10 +169,12 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     // ---------------- per-block coefficients ----------------
     {
         const float tone = tgt(pTone);
-        const float vals[6] = { tgt(pLowCut),
-                                tgt(pBody) - (tone - 0.5f) * 6.0f,
-                                tgt(pPres) + (tone - 0.5f) * 8.0f,
-                                tgt(pAir) + (tone - 0.5f) * 4.0f + (tgt(pAirMacro) - 0.5f) * 12.0f,
+        // EQ button off: only the HOME knobs (TONE, AIR) still shape the sound
+        const bool eqOn = tgt(pOnEq) > 0.5f;
+        const float vals[6] = { eqOn ? tgt(pLowCut) : 20.0f,
+                                (eqOn ? tgt(pBody) : 0.0f) - (tone - 0.5f) * 6.0f,
+                                (eqOn ? tgt(pPres) : 0.0f) + (tone - 0.5f) * 8.0f,
+                                (eqOn ? tgt(pAir) : 0.0f) + (tone - 0.5f) * 4.0f + (tgt(pAirMacro) - 0.5f) * 12.0f,
                                 tgt(pMudF), tgt(pPresF) };
         bool changed = false;
         for (int k = 0; k < 6; ++k)
@@ -211,6 +216,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float ghoRelCoef = std::exp(-1.0f / ((0.1f + 1.1f * tgt(pGhostRise)) * fs));
 
     const float limCeil = dbToLin(tgt(pLimCeil));
+    const float limAtkC = 1.0f - std::exp(-1.0f / (0.25f * (float) limLook));
     const float limRelC = 1.0f - std::exp(-1.0f / (std::max(1.0f, tgt(pLimRel)) * 0.001f * fs));
 
     {
@@ -218,8 +224,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         verb.setBlock(tgt(pVerbDecay), 0.3f + 0.65f * metal,
                       tgt(pVerbSize) * (1.15f - 0.7f * metal),
                       (1.0f - metal) * 0.0006f * fs, 0.5f / fs);
-        ghostFdn.setBlock(tgt(pGhostLen), 0.25f + 0.7f * tgt(pGhostBright), 2.0f,
-                          0.0005f * fs, 0.3f / fs);
+        verbCosmic.setBlock(tgt(pVerbDecay), tgt(pVerbSize));
     }
 
     const int stutSize = (int) stutBuf[0].size();
@@ -227,27 +232,26 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float punchAmt = (tgt(pPunch) - 0.5f) * 2.0f;
     const float pfA = 1.0f - std::exp(-1.0f / (0.001f * fs)), pfR = 1.0f - std::exp(-1.0f / (0.03f * fs));
     const float psA = 1.0f - std::exp(-1.0f / (0.02f * fs)), psR = 1.0f - std::exp(-1.0f / (0.15f * fs));
-    const float latF = (float) tune.latency();
-
-    const float satAmt = tgt(pSat);
-    const float satTrim = dbToLin(-1.2f * satAmt);
-    if (satAmt > 0.002f && std::abs(satAmt - satLastAmt) > 0.003f)
+    // the reverse reverb needs a delay, so it is only added while GHOST is really on
     {
-        satLastAmt = satAmt;
-        const double tilt = 8.0 * satAmt, fat = 4.0 * satAmt;
-        for (int ch = 0; ch < 2; ++ch)
+        const bool want = tgt(pOnGhost) > 0.5f && tgt(pGhost) > 0.001f;
+        if (want != ghostActive)
         {
-            satPre[ch].c   = dsp_util::makeHighShelf(fs, 3500.0, tilt);
-            satDePre[ch].c = dsp_util::makeHighShelf(fs, 3500.0, -tilt * 0.85);
-            satFat[ch].c   = dsp_util::makePeak(fs, 140.0, fat, 0.7);
-            satDeFat[ch].c = dsp_util::makePeak(fs, 140.0, -fat * 0.8, 0.7);
-            satPost[ch].c  = dsp_util::makeHighShelf(fs, 7000.0, 2.0 * satAmt);
+            ghostActive = want;
+            ghostRev.reset();
+            ghostDly[0].clear();
+            ghostDly[1].clear();
+            setLatencySamples(tune.latency() + (ghostActive ? ghostLat : 0) + limLook);
         }
     }
+    const float latF = (float) (tune.latency() + (ghostActive ? ghostLat : 0));
+
+    const float satAmt = tgt(pSat);
+    const float satTrim = dbToLin(-3.5f * satAmt);   // the exciter lifts the level, this takes most of it back
 
     TuneSettings ts;
     ts.retune = tgt(pTuneRetune);
-    ts.amount = tgt(pTuneAmt);
+    ts.amount = tgt(pOnTune) > 0.5f ? tgt(pTuneAmt) : 0.0f;
     ts.key = (int) std::lround(tgt(pTuneKey));
     ts.scale = (int) std::lround(tgt(pTuneScale));
     ts.humanize = tgt(pTuneHuman);
@@ -273,6 +277,16 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         const float dryL = dry[0][s] * inGain;
         const float dryR = dry[1][s] * inGain;
         float x[2] = { dryL, dryR };
+        float sv[2] = { 0.0f, 0.0f };
+        // keeps a section's change only as much as its ON button says (smooth, no clicks)
+        auto stageMix = [&x, &sv](float on)
+        {
+            if (on < 0.999f)
+            {
+                x[0] = sv[0] + (x[0] - sv[0]) * on;
+                x[1] = sv[1] + (x[1] - sv[1]) * on;
+            }
+        };
 
         const float inLevel = std::max(std::abs(x[0]), std::abs(x[1]));
         peakIn = std::max(peakIn, inLevel);
@@ -302,6 +316,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         const float swell = 1.0f - std::min(1.0f, envG * 4.0f) * 0.9f;
         lastSwell = swell;
 
+        sv[0] = x[0]; sv[1] = x[1];
         // ---- 1. gate ----
         if (gateOn)
         {
@@ -324,6 +339,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             gOpen = true;
             gGain = 1.0f;
         }
+
+        stageMix(pv[pOnGate]);
 
         // ---- 1b. pitch correction (adds a fixed delay, which the host is told about) ----
         tune.process(x[0], x[1], ts);
@@ -351,6 +368,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             x[1] *= pg;
         }
 
+        sv[0] = x[0]; sv[1] = x[1];
+        cpkIn = std::max(cpkIn, std::max(std::abs(x[0]), std::abs(x[1])));
         // ---- 3. compressor (stereo linked) ----
         // The classic fixed-threshold compressor. At the top of the COMPRESS knob the voice is also pushed
         // harder into it (up to +12 dB of drive), so 100% squeezes 10-15 dB. A part of what it squeezes is
@@ -392,35 +411,24 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             x[1] *= mk;
         }
 
-        // ---- 3b. saturation: tube-style harmonics, extra top and body ----
-        // The voice is tilted (more top and low-mid) before a soft asymmetric curve, so the curve makes
-        // harmonics mostly up high and in the body. The tilt is taken back afterwards, so you keep the
-        // tone of the voice and only get the added shine and weight.
+        stageMix(pv[pOnComp]);
+        cpkOut = std::max(cpkOut, std::max(std::abs(x[0]), std::abs(x[1])));
+
+        sv[0] = x[0]; sv[1] = x[1];
+        // ---- 3b. saturation: compander exciter (sandy air, body) + smooth console saturation ----
+        // Same chain idea as the Abbey Road console: the voice goes through a band compander that
+        // lifts quiet detail (breath, grit, body), then a soft symmetric saturator that thickens it.
+        // The saturator always follows the voice level, so even 100% stays smooth, never crunchy.
         if (satAmt > 0.002f)
         {
-            const float k = 1.0f + 7.0f * satAmt * satAmt + 2.0f * satAmt;
-            const float bias = 0.3f * satAmt;
-            const float tb = std::tanh(bias);
-            const float norm = 1.0f / (k * (1.0f - tb * tb));
-            const float wet = std::min(1.0f, satAmt * 1.6f);
-            for (int ch = 0; ch < 2; ++ch)
-            {
-                const float in = x[ch];
-                const float u = satFat[ch].process(satPre[ch].process(in));
-                const float mid = 0.5f * (satPrev[ch] + u);
-                satPrev[ch] = u;
-                const float s1 = (std::tanh(k * mid + bias) - tb) * norm;
-                const float s2 = (std::tanh(k * u + bias) - tb) * norm;
-                float y = 0.5f * (s1 + s2);
-                y = satDeFat[ch].process(satDePre[ch].process(y));
-                y = satPost[ch].process(y);
-                const float dcOut = y - satDcX[ch] + 0.9985f * satDcY[ch];
-                satDcX[ch] = y;
-                satDcY[ch] = dcOut;
-                x[ch] = (in + (dcOut - in) * wet) * satTrim;
-            }
+            satChain.process(x, satAmt);
+            x[0] *= satTrim;
+            x[1] *= satTrim;
         }
 
+        stageMix(pv[pOnSat]);
+
+        sv[0] = x[0]; sv[1] = x[1];
         // ---- 4. de-esser ----
         const bool listenOn = tgt(pDessListen) > 0.5f;
         if (pv[pDessAmt] > 0.001f || listenOn)
@@ -448,6 +456,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             dessG = 1.0f;
         }
 
+        stageMix(pv[pOnDess]);
+
+        sv[0] = x[0]; sv[1] = x[1];
         // ---- Barad-Dur effects ----
         const float speedHz = 0.5f * std::pow(32.0f, pv[pSpeed]);
         advance(helPhase, 6.0f * std::pow(8.0f, pv[pSpeed]) / fs);
@@ -462,7 +473,6 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         const float dst = pv[pDist];
         const float drive = 1.0f + 30.0f * dst * dst;
         const float distBlend = std::min(1.0f, dst * 5.0f);
-        const float distComp = 1.0f / (1.0f + dst * 2.0f);
 
         // crusher
         const bool crushOn = pv[pBits] > 0.001f || pv[pRate] > 0.001f;
@@ -506,16 +516,21 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         const float flgMix = pv[pFlgMix];
         const float flgFb = pv[pFlgFb] * 0.93f;
+        dSumIn = dSumOut = 0.0f;
 
         for (int ch = 0; ch < 2; ++ch)
         {
             float v = x[ch];
 
-            // drive
+            // drive: adds the grit, then the level is matched back to what came in
             if (dst > 0.001f)
             {
-                const float d = std::tanh(v * drive) * distComp;
+                const float d = std::tanh(v * drive);
+                const float before = v;
                 v = v + (d - v) * distBlend;
+                dSumIn += before * before;
+                dSumOut += v * v;
+                v *= dGainSm;
             }
 
             // bit / rate crusher
@@ -530,14 +545,14 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             if (und > 0.001f)
                 v = uwFilter.processSample(ch, v);
 
-            // flanger (metallic: negative feedback comb)
+            // flanger: a comb filter that sweeps up and down, with positive feedback for the jet whoosh
             if (flgMix > 0.001f)
             {
-                const float lfo = 0.5f + 0.5f * std::sin(kTwoPi * (flgPhase + 0.25f * (float) ch));
-                const float d = (0.0006f + 0.006f * pv[pFlgDepth] * lfo) * fs;
+                const float lfo = 0.5f + 0.5f * std::sin(kTwoPi * (flgPhase + 0.06f * (float) ch));
+                const float d = (0.0003f + 0.0062f * pv[pFlgDepth] * lfo) * fs;
                 const float delayed = flgBuf[ch].read(d);
-                flgBuf[ch].push(v - delayed * flgFb);
-                v = (v + delayed * flgMix * 1.2f) / (1.0f + 0.5f * flgMix);
+                flgBuf[ch].push(v + delayed * flgFb);
+                v = (v + delayed * flgMix) / (1.0f + 0.45f * flgMix);
             }
 
             // helicopter
@@ -576,6 +591,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         if (crushOn)
             crushCount = (crushCount + 1) % crushFactor;
 
+        stageMix(pv[pOnSfx]);
+
+        sv[0] = x[0]; sv[1] = x[1];
         // ---- double (two detuned, spread voices) ----
         if (pv[pDblAmt] > 0.001f)
         {
@@ -593,6 +611,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             x[1] += vR * pv[pDblAmt] * 0.8f;
         }
 
+        stageMix(pv[pOnDouble]);
+
+        sv[0] = x[0]; sv[1] = x[1];
         // ---- chorus ----
         if (pv[pChMix] > 0.001f)
         {
@@ -607,8 +628,25 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             }
         }
 
+        if (dst > 0.001f)
+        {
+            const float k = 1.0f - std::exp(-1.0f / (0.08f * fs));
+            dEnvIn += (0.5f * dSumIn - dEnvIn) * k;
+            dEnvOut += (0.5f * dSumOut - dEnvOut) * k;
+            const float tgtG = juce::jlimit(0.03f, 2.0f, std::sqrt((dEnvIn + 1.0e-9f) / (dEnvOut + 1.0e-9f)));
+            dGainSm += (tgtG - dGainSm) * 0.003f;
+        }
+        else
+        {
+            dEnvIn = dEnvOut = 0.0f;
+            dGainSm = 1.0f;
+        }
+
         const float ghostIn = 0.5f * (x[0] + x[1]);
 
+        stageMix(pv[pOnChorus]);
+
+        sv[0] = x[0]; sv[1] = x[1];
         // ---- delay (ducked by the voice) ----
         {
             const float t = pv[pDlyTime] * 0.001f * fs;
@@ -630,14 +668,17 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
                 dlyBuf[0].push(x[0] + fb * dlyLp[0]);
                 dlyBuf[1].push(x[1] + fb * dlyLp[1]);
             }
-            const float dm = juce::jlimit(0.0f, 1.0f, pv[pDlyMix] + pv[pSpace] * 0.15f);
+            const float dm = juce::jlimit(0.0f, 1.0f, pv[pDlyMix]);
             x[0] += dlyLp[0] * dm * duck;
             x[1] += dlyLp[1] * dm * duck;
         }
 
+        stageMix(pv[pOnDelay]);
+
+        sv[0] = x[0]; sv[1] = x[1];
         // ---- reverb (metallic plate / hall) ----
         {
-            const float vm = juce::jlimit(0.0f, 1.0f, pv[pVerbMix] + pv[pSpace] * 0.35f);
+            const float vm = juce::jlimit(0.0f, 1.0f, pv[pVerbMix]);
             if (vm > 0.001f)
             {
                 float in[2];
@@ -653,28 +694,52 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
                 }
                 float oL = 0.0f, oR = 0.0f;
                 verb.tick(in[0], in[1], oL, oR);
-                const float vg = vm * 1.1f * (1.0f - 0.5f * std::min(1.0f, env * 4.0f));
+                // a short decay holds less energy than a long one, so it is given back as level:
+                // turning DECAY down makes the tail shorter, it does not make the reverb vanish
+                const float decayComp = juce::jlimit(0.55f, 2.4f, std::sqrt(2.5f / std::max(0.3f, pv[pVerbDecay])));
+                const float duckV = 1.0f - 0.35f * std::min(1.0f, env * 4.0f);
+                const float vg = vm * 1.1f * decayComp * duckV;
                 x[0] += oL * vg;
                 x[1] += oR * vg;
+
+                // COSMOS: the deep-space cloud (huge, slow, shimmering, wide) on top of the room
+                const float cosmos = pv[pVerbBloom];
+                if (cosmos > 0.001f)
+                {
+                    float cL = 0.0f, cR = 0.0f;
+                    verbCosmic.process(in[0], in[1], cosmos, cL, cR);
+                    const float cg = vm * 1.5f * cosmos * duckV;
+                    x[0] += cL * cg;
+                    x[1] += cR * cg;
+                }
             }
         }
 
-        // ---- ghost: bright, long tail that blooms out of the words ----
-        if (pv[pGhost] > 0.001f)
+        stageMix(pv[pOnVerb]);
+
+        // ---- ghost: REVERSE reverb. The swell grows before the word and lands on it. ----
+        if (ghostActive)
         {
+            // the voice must wait for the swell, so everything else runs a little late (ghostLat)
+            ghostDly[0].push(x[0]);
+            ghostDly[1].push(x[1]);
+            const float xdL = ghostDly[0].read((float) ghostLat + 1.0f);
+            const float xdR = ghostDly[1].read((float) ghostLat + 1.0f);
+
             ghoHp += 0.04f * (ghostIn - ghoHp);
             const float hpIn = ghostIn - ghoHp;
             float gL = 0.0f, gR = 0.0f;
-            ghostFdn.tick(hpIn, hpIn, gL, gR);
-            const float ga = pv[pGhost] * 1.6f * swell;
-            x[0] += gL * ga;
-            x[1] += gR * ga;
+            ghostRev.process(hpIn, gL, gR);
+            const float ga = pv[pGhost] * 2.2f * pv[pOnGhost];
+            x[0] = xdL + gL * ga;
+            x[1] = xdR + gR * ga;
         }
 
         // ---- dry / wet, output level, limiter ----
         const float mixV = pv[pMix];
         const float outGain = dbToLin(pv[pOut]);
-        const float push = 1.0f;
+        // THRESHOLD pushes the voice into a fixed ceiling: the lower it is, the louder and denser the result
+        const float push = 1.0f + (dbToLin(-pv[pLimGain]) - 1.0f) * pv[pOnLimit];
         mixDly[0].push(dryL);
         mixDly[1].push(dryR);
         const float dryDL = mixDly[0].read(latF + 1.0f);
@@ -690,9 +755,17 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             limG += (1.0f - limG) * limRelC;
         minLim = std::min(minLim, limG);
 
+        // look-ahead: the voice is delayed a little, so the gain is already down when a peak arrives
+        if (limG < limGs)
+            limGs += (limG - limGs) * limAtkC;
+        else
+            limGs = limG;
+
         for (int ch = 0; ch < 2; ++ch)
         {
-            const float o = juce::jlimit(-limCeil, limCeil, y[ch] * limG);
+            limDly[ch].push(y[ch]);
+            const float yd = limDly[ch].read((float) limLook);
+            const float o = juce::jlimit(-limCeil, limCeil, yd * limGs);
             io[ch][s] = o;
             peakOut[ch] = std::max(peakOut[ch], std::abs(o));
         }
@@ -704,6 +777,9 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             histCount = 0;
             const int hp = histPos.load(std::memory_order_relaxed);
             histPeak[(size_t) hp].store(histMax);
+            histCompIn[(size_t) hp].store(cpkIn);
+            histCompOut[(size_t) hp].store(cpkOut);
+            cpkIn = cpkOut = 0.0f;
             histPos.store((hp + 1) % kHist, std::memory_order_relaxed);
             histMax = 0.0f;
         }

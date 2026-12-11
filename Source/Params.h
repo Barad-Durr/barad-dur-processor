@@ -23,6 +23,7 @@ enum ParamIndex
     pHeli, pStut, pPing,
     pTuneRetune, pTuneAmt, pTuneKey, pTuneScale, pTuneHuman, pTuneFlex, pTuneFormant, pTuneTrans,
     pDblTime, pPunch, pSat,
+    pOnTune, pOnGate, pOnEq, pOnComp, pOnSat, pOnDess, pOnDouble, pOnChorus, pOnDelay, pOnVerb, pOnGhost, pOnLimit, pOnSfx,
     NumParams
 };
 
@@ -61,7 +62,7 @@ inline const ParamDef* paramDefs()
         { "ratio",        "RATIO",        1.0f, 20.0f,   3.0f,  0.5f, ":1", 1, false },
         { "attack",       "ATTACK",       0.1f, 80.0f,  10.0f,  0.4f, "ms", 1, false },
         { "release",      "RELEASE",     20.0f, 800.0f, 120.0f, 0.5f, "ms", 0, false },
-        { "makeup",       "MAKEUP",       0.0f, 18.0f,   0.0f,  1.0f, "dB", 1, false },
+        { "makeup",       "MAKEUP",     -18.0f, 18.0f,   0.0f,  1.0f, "dB", 1, false },
         { "compMix",      "MIX",          0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
 
         { "dessAmt",      "AMOUNT",       0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
@@ -96,10 +97,10 @@ inline const ParamDef* paramDefs()
         { "dlyTone",      "TONE",         0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false },
 
         { "verbMix",      "MIX",          0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
-        { "verbDecay",    "DECAY",        0.2f, 10.0f,   3.0f,  0.4f, "s",  2, false },
+        { "verbDecay",    "DECAY",        0.3f, 10.0f,   4.5f,  0.4f, "s",  2, false },
         { "verbSize",     "SIZE",         0.5f,  1.5f,   1.0f,  1.0f, "x",  2, false },
-        { "verbBloom",    "BLOOM",        0.0f,  1.0f,   0.7f,  1.0f, "%",  0, false },
-        { "verbPre",      "PRE-DELAY",    0.0f, 200.0f,  40.0f, 0.6f, "ms", 0, false },
+        { "verbBloom",    "SPACE",        0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false },
+        { "verbPre",      "PRE-DELAY",    0.0f, 200.0f,  50.0f, 0.6f, "ms", 0, false },
         { "verbMetal",    "TONE",         0.0f,  1.0f,   0.45f,  1.0f, "%",  0, false },
 
         { "ghost",        "MIX",          0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
@@ -108,24 +109,37 @@ inline const ParamDef* paramDefs()
         { "ghostRise",    "RISE",         0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
 
         { "limCeil",      "CEILING",    -12.0f,  0.0f,  -0.3f,  1.0f, "dB", 1, false },
-        { "limGain",      "THRESHOLD",  -20.0f,  0.0f,   0.0f,  1.0f, "dB", 1, false },
+        { "limGain",      "THRESHOLD",  -24.0f,  0.0f,   0.0f,  1.0f, "dB", 1, false },
         { "limRel",       "RELEASE",     10.0f, 500.0f,  80.0f, 0.5f, "ms", 0, false },
 
         { "helicopter",   "HELICOPTER",   0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "stutter",      "STUTTER",      0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "pingpong",     "PING-PONG",    0.0f,  1.0f,   0.0f,  1.0f, "",   0, true },
 
-        { "tuneRetune",   "RETUNE",       0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
+        { "tuneRetune",   "SPEED",        0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
         { "tuneAmt",      "AMOUNT",       0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "tuneKey",      "KEY",          0.0f, 11.0f,   0.0f,  1.0f, "",   0, false },
-        { "tuneScale",    "SCALE",        0.0f,  6.0f,   1.0f,  1.0f, "",   0, false },
+        { "tuneScale",    "SCALE",        0.0f,  6.0f,   0.0f,  1.0f, "",   0, false },
         { "tuneHuman",    "HUMANIZE",     0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "tuneFlex",     "FLEX",         0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "tuneFormant",  "FORMANT",    -12.0f, 12.0f,   0.0f,  1.0f, "st", 1, false },
         { "tuneTrans",    "TRANSPOSE",  -12.0f, 12.0f,   0.0f,  1.0f, "st", 1, false },
         { "dblTime",      "TIMING",       5.0f, 50.0f,  21.0f,  1.0f, "ms", 1, false },
         { "punch",        "PUNCH",        0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
-        { "saturate",     "SATURATE",     0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false }
+        { "saturate",     "SATURATE",     0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
+        { "onTune", "TUNE ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onGate", "GATE ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onEq", "EQ ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onComp", "COMP ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onSat", "SATURATE ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onDess", "DE-ESS ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onDouble", "DOUBLE ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onChorus", "CHORUS ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onDelay", "DELAY ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onVerb", "VERB ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onGhost", "GHOST ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onLimit", "LIMIT ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
+        { "onSfx", "SFX ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true }
     };
     return defs;
 }
@@ -157,14 +171,13 @@ inline bool isInternal(int i)
 {
     switch (i)
     {
+        case pSpace:
         case pGateRel:
         case pCompThr: case pRatio: case pAttack: case pRelease: case pCompMix:
         case pRate: case pCrushMix: case pStut:
         case pFlgRate: case pFlgDepth: case pFlgFb:
-        case pDlyTime: case pDlyFb: case pDlyTone:
         case pGhostLen: case pGhostBright: case pGhostRise:
         case pLimCeil: case pLimRel:
-        case pPing:
         case pTuneHuman: case pTuneFlex: case pTuneFormant: case pTuneTrans:
             return true;
         default:
@@ -188,7 +201,6 @@ inline void deriveParams(float* v)
     v[pRate] = v[pBits] * 0.7f;
     v[pCrushMix] = std::min(1.0f, v[pBits] * 4.0f);
     v[pFlgRate] = 0.3f;   v[pFlgDepth] = 0.75f;  v[pFlgFb] = 0.6f;
-    v[pDlyTime] = 340.0f; v[pDlyFb] = 0.32f;     v[pDlyTone] = 0.55f;  v[pPing] = 1.0f;
     v[pGhostLen] = 7.0f;  v[pGhostBright] = 0.85f; v[pGhostRise] = 0.5f;
-    v[pLimCeil] = std::min(-0.3f, v[pLimGain]);  v[pLimRel] = 80.0f;
+    v[pLimCeil] = -0.3f;  v[pLimRel] = 80.0f;
 }

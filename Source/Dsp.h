@@ -21,6 +21,8 @@ struct DelayBuf
         w = 0;
     }
 
+    void clear() { std::fill(data.begin(), data.end(), 0.0f); }
+
     void push(float x)
     {
         data[(size_t) w] = x;
@@ -33,7 +35,8 @@ struct DelayBuf
         d = std::min(std::max(d, 1.0f), (float) (size - 2));
         float p = (float) w - d;
         while (p < 0.0f) p += (float) size;
-        const int i0 = (int) p;
+        if (p >= (float) size) p -= (float) size;      // float rounding can land exactly on the end
+        const int i0 = std::min((int) p, size - 1);
         const float f = p - (float) i0;
         const int i1 = (i0 + 1) % size;
         return data[(size_t) i0] * (1.0f - f) + data[(size_t) i1] * f;
@@ -208,6 +211,16 @@ struct FDN8
             gain[i] = 0.0f;
         }
         scale = targetScale = 1.0f;
+    }
+
+    void clear()
+    {
+        for (int i = 0; i < N; ++i)
+        {
+            std::fill(line[i].data.begin(), line[i].data.end(), 0.0f);
+            line[i].w = 0;
+            lp[i] = 0.0f;
+        }
     }
 
     // Called once per block.
