@@ -148,7 +148,7 @@ inline const ParamDef* paramDefs()
         { "dlyLow",       "LOW CUT",     20.0f, 1200.0f, 20.0f, 0.4f, "Hz", 0, false },
         { "dlyLofi",      "LO-FI",        0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "ghostLow",     "LOW CUT",     20.0f, 1200.0f, 250.0f, 0.4f, "Hz", 0, false },
-        { "limMakeup",    "MAKEUP",     -12.0f, 12.0f,   0.0f,  1.0f, "dB", 1, false },
+        { "limMakeup",    "MAKEUP",     -24.0f, 24.0f,   0.0f,  1.0f, "dB", 1, false },
         { "gateRange",    "RANGE",      -80.0f, -6.0f, -30.0f,  1.0f, "dB", 0, false },
         { "satWeight",    "WEIGHT",       0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
         { "satSpark",     "SPARKLE",      0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false },

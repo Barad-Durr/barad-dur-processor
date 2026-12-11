@@ -820,21 +820,24 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         // ---- dry / wet, output level, limiter ----
         const float mixV = pv[pMix];
         const float outGain = dbToLin(pv[pOut]);
-        // THRESHOLD pushes the voice into the ceiling: the lower it is, the more of the voice gets limited (and the louder it gets).
-        // MAKEUP comes after the limiter and only sets the final level: it never changes how hard the limiter is hit.
-        const float push = 1.0f + (dbToLin(-pv[pLimGain]) - 1.0f) * pv[pOnLimit];
+        // LIMITER (like a classic mastering limiter): THRESHOLD only cuts the peaks that are above it. Nothing is pushed up,
+        // the quieter parts stay exactly as they are, so the level can only go down.
+        // MAKEUP comes after it and just gives back as much level as you want.
+        const float thrLin = pv[pOnLimit] > 0.5f ? dbToLin(pv[pLimGain]) : 1.0f;
         const float makeLin = dbToLin(pv[pLimMakeup]);
+        // the output may never go over the ceiling: if MAKEUP is more than the cut, the limiter works a bit harder
+        const float thrEff = std::max(0.001f, std::min(thrLin, limCeil / makeLin));
         mixDly[0].push(dryL);
         mixDly[1].push(dryR);
         const float dryDL = mixDly[0].read(latF + 1.0f);
         const float dryDR = mixDly[1].read(latF + 1.0f);
         const float uL = (dryDL * (1.0f - mixV) + x[0] * mixV) * outGain;
         const float uR = (dryDR * (1.0f - mixV) + x[1] * mixV) * outGain;
-        float y[2] = { uL * push, uR * push };
+        float y[2] = { uL, uR };
         hLimIn = std::max(hLimIn, std::max(std::abs(uL), std::abs(uR)));
 
         const float pk = std::max(std::abs(y[0]), std::abs(y[1]));
-        const float tgl = pk > limCeil ? limCeil / pk : 1.0f;
+        const float tgl = pk > thrEff ? thrEff / pk : 1.0f;
         if (tgl < limG)
             limG = tgl;
         else
@@ -853,7 +856,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         {
             limDly[ch].push(y[ch]);
             const float yd = limDly[ch].read((float) limLook);
-            lo[ch] = juce::jlimit(-limCeil, limCeil, yd * limGs);
+            lo[ch] = juce::jlimit(-thrEff, thrEff, yd * limGs);
         }
 
         for (int ch = 0; ch < 2; ++ch)
@@ -906,7 +909,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     limGR.store(20.0f * std::log10(std::max(minLim, 1.0e-4f)));
     gateOpen.store(gOpen ? 1.0f : 0.0f);
     gateGainNow.store(gGain);
-    limThrDb.store(20.0f * std::log10(limCeil) + tgt(pLimGain) * (tgt(pOnLimit) > 0.5f ? 1.0f : 0.0f));
+    limThrDb.store(tgt(pOnLimit) > 0.5f ? tgt(pLimGain) : 20.0f * std::log10(limCeil));
     ghostSwell.store(lastSwell);
 }
 
