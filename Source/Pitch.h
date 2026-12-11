@@ -1,272 +1,436 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <vector>
 
 // PITCH: moves the voice up or down and moves its "throat" (the formants) on its own.
-// A phase vocoder: the sound is cut into overlapping frames, every frame is turned into a spectrum,
-// the smooth shape of that spectrum (the formants = the size of the throat) is separated from the
-// fine comb of harmonics (the pitch). The comb is moved by PITCH, the shape by FORMANT.
-// 0 st FORMANT = the throat stays as it was, so a voice pitched down still sounds like the same person
-// (just lower); turn FORMANT down and the throat grows (giant), turn it up and it shrinks (small).
-template <int NN>
-class PitchFormantT
+//
+// How it works (pitch-synchronous overlap-add, the way good voice shifters do it):
+//  1. The voice is followed period by period: the pitch is measured, and a mark is put on every period of the wave.
+//  2. The voice is cut into small windowed pieces (one piece = about one period, centred on a mark).
+//  3. The pieces are laid down again, closer together (higher pitch) or further apart (lower pitch).
+//  4. FORMANT: every piece is read faster or slower before it is laid down. That moves the "size of the throat"
+//     (the formants) without touching the pitch.
+// A piece is never stretched in time, so the voice stays a real voice: no phasey, watery sound. Parts of the sound
+// that are not voiced (breath, "s", "t") are passed through untouched.
+class PsolaShifter
 {
 public:
-    static constexpr int N = NN;
-    static constexpr int OS = 8;
-    static constexpr int HOP = N / OS;
-    static constexpr int kLat = N - 1;
-
-    PitchFormantT()
+    void prepare(double sampleRate)
     {
-        pkList.reserve((size_t) (N / 2 + 1));
-        hann.resize(N);
-        for (int i = 0; i < N; ++i)
-            hann[(size_t) i] = 0.5f - 0.5f * std::cos(6.28318530718f * (float) i / (float) N);
-        tw.resize(N / 2 * 2);
-        for (int i = 0; i < N / 2; ++i)
-        {
-            tw[(size_t) (2 * i)] = std::cos(-6.28318530718 * i / N);
-            tw[(size_t) (2 * i + 1)] = std::sin(-6.28318530718 * i / N);
-        }
-        rev.resize(N);
-        int bits = 0;
-        while ((1 << bits) < N) ++bits;
-        for (int i = 0; i < N; ++i)
-        {
-            int r = 0;
-            for (int b = 0; b < bits; ++b)
-                if (i & (1 << b)) r |= 1 << (bits - 1 - b);
-            rev[(size_t) i] = r;
-        }
+        fs = (float) sampleRate;
+        dec = std::max(1, (int) std::lround(fs / 24000.0f));
+        minPeriod = std::max(16, (int) (fs / 700.0f));
+        live = false;
+        setDims();
+        const int size = 16384;
+        mask = size - 1;
+        inL.assign((size_t) size, 0.0f);
+        inR.assign((size_t) size, 0.0f);
+        inM.assign((size_t) size, 0.0f);
+        lpM.assign((size_t) size, 0.0f);
+        outL.assign((size_t) size, 0.0f);
+        outR.assign((size_t) size, 0.0f);
+        wsum.assign((size_t) size, 0.0f);
+        decBuf.assign(4096, 0.0f);
+        tmp.assign((size_t) (kN + maxPeriod / dec + 16), 0.0f);
+        dn.assign((size_t) (maxPeriod / dec + 16), 1.0f);
+        lpA = 1.0f - std::exp(-6.28318531f * 1100.0f / fs);
+        reset();
+    }
+
+    int latency() const { return kLat; }
+
+    // LIVE (for recording): shorter pieces and a higher lowest pitch = less delay, a little less smooth
+    void setLive(bool on)
+    {
+        if (on == live) return;
+        live = on;
+        setDims();
         reset();
     }
 
     void reset()
     {
-        inRing.assign(N, 0.0f);
-        outRing.assign(N, 0.0f);
-        lastPhase.assign(N / 2 + 1, 0.0f);
-        sumPhase.assign(N / 2 + 1, 0.0f);
-        T = 0;
-        hopCount = 0;
+        std::fill(inL.begin(), inL.end(), 0.0f);
+        std::fill(inR.begin(), inR.end(), 0.0f);
+        std::fill(inM.begin(), inM.end(), 0.0f);
+        std::fill(lpM.begin(), lpM.end(), 0.0f);
+        std::fill(outL.begin(), outL.end(), 0.0f);
+        std::fill(outR.begin(), outR.end(), 0.0f);
+        std::fill(wsum.begin(), wsum.end(), 0.0f);
+        std::fill(decBuf.begin(), decBuf.end(), 0.0f);
+        w = 0; dw = 0; decAcc = 0.0f; decCount = 0; hopCount = 0;
+        lp1 = lp2 = 0.0f;
+        voiced = false; voicedRun = 0; unvoicedRun = 0;
+        period = fs / 200.0f;
+        for (auto& p : periodHist) p = period;
+        infoPos = 0; infoCount = 0;
+        nMarks = 0; markHead = 0; markChainOk = false;
+        nextS = 0.0;
+        nextSInit = false;
     }
 
-    // pitchSt / formantSt in semitones. Returns the sample that was fed in kLat samples ago, moved.
-    float process(float in, float pitchSt, float formantSt)
+    // one stereo sample in, one out (delayed by latency())
+    void process(float& l, float& r, float pitchSt, float formantSt)
     {
-        inRing[(size_t) (T & (N - 1))] = in;
-        if (++hopCount >= HOP)
+        const float m = 0.5f * (l + r);
+        const size_t wi = (size_t) (w & (long long) mask);
+        inL[wi] = l;
+        inR[wi] = r;
+        inM[wi] = m;
+        lp1 += (m - lp1) * lpA;
+        lp2 += (lp1 - lp2) * lpA;
+        lpM[wi] = lp2;
+        ++w;
+
+        decAcc += m;
+        if (++decCount >= dec)
+        {
+            decBuf[(size_t) (dw & 4095)] = decAcc / (float) dec;
+            ++dw;
+            decAcc = 0.0f;
+            decCount = 0;
+        }
+        if (++hopCount >= kHop)
         {
             hopCount = 0;
-            frame(std::pow(2.0f, pitchSt / 12.0f), std::pow(2.0f, formantSt / 12.0f));
+            analyse();
         }
-        const int o = (int) ((T + 1) & (N - 1));
-        const float y = outRing[(size_t) o];
-        outRing[(size_t) o] = 0.0f;
-        ++T;
-        return y;
+
+        const long long tp = w - 1 - (long long) kLat;       // the output time that is read now
+        if (!nextSInit)
+        {
+            nextS = (double) std::max<long long>(0, tp);
+            nextSInit = true;
+        }
+        if (tp >= 0)
+        {
+            const double ahead = (double) woMaxNow;
+            int guard = 0;
+            while (nextS - ahead <= (double) tp && guard++ < 64)
+                placeGrain(pitchSt, formantSt);
+
+            const size_t ri = (size_t) (tp & (long long) mask);
+            const float g = wsum[ri];
+            const float dl = inL[ri], dr = inR[ri];
+            // where the pieces do not cover the time completely, a bit of the untouched voice fills the hole
+            const float fill = std::max(0.0f, 0.6f - g);
+            const float inv = 1.0f / std::max(g, 0.6f);
+            l = (outL[ri] + dl * fill) * inv;
+            r = (outR[ri] + dr * fill) * inv;
+            outL[ri] = outR[ri] = wsum[ri] = 0.0f;
+        }
+        else
+        {
+            l = 0.0f; r = 0.0f;
+        }
     }
 
 private:
-    std::vector<float> hann, inRing, outRing, lastPhase, sumPhase;
-    std::vector<double> tw;
-    std::vector<int> rev;
-    long long T = 0;
-    int hopCount = 0;
+    static constexpr int kN = 400;
+    static constexpr int kHop = 240;
 
-    // work buffers (interleaved re, im)
-    std::vector<double> bufA = std::vector<double>(2 * N), bufB = std::vector<double>(2 * N);
-    std::vector<int> pkList = std::vector<int>(), peakOf = std::vector<int>(N / 2 + 1, 0);
-    std::vector<double> peakPh = std::vector<double>(N / 2 + 1, 0.0);
-    std::vector<float> mag = std::vector<float>(N / 2 + 1), freq = std::vector<float>(N / 2 + 1),
-                       env = std::vector<float>(N / 2 + 1), synW = std::vector<float>(N / 2 + 1),
-                       synF = std::vector<float>(N / 2 + 1), white = std::vector<float>(N / 2 + 1), fin = std::vector<float>(N / 2 + 1);
+    struct Info { long long tc = 0; bool voiced = false; float period = 240.0f; };
+    struct Mark { double pos = 0.0; };
 
-    void fft(std::vector<double>& a, bool inverse)
+    float fs = 48000.0f;
+    bool live = false;
+    int dec = 2, minPeriod = 68, maxPeriod = 600, kLat = 2000, mask = 16383;
+    float capMul = 1.3f;
+    int woMaxNow = 700;
+
+    std::vector<float> inL, inR, inM, lpM, outL, outR, wsum, decBuf, tmp, dn;
+    long long w = 0, dw = 0;
+    float decAcc = 0.0f, lp1 = 0.0f, lp2 = 0.0f, lpA = 0.1f;
+    int decCount = 0, hopCount = 0;
+
+    bool voiced = false;
+    int voicedRun = 0, unvoicedRun = 0;
+    float period = 240.0f;
+    float periodHist[3] = { 240.0f, 240.0f, 240.0f };
+    std::array<Info, 256> infoRing {};
+    int infoPos = 0, infoCount = 0;
+
+    std::array<Mark, 128> marks {};
+    int nMarks = 0, markHead = 0;
+    bool markChainOk = false;
+    double nextS = 0.0;
+    bool nextSInit = false;
+
+    void setDims()
     {
-        for (int i = 0; i < N; ++i)
+        maxPeriod = std::max(minPeriod + 16, (int) (fs / (live ? 130.0f : 85.0f)));
+        capMul = live ? 1.0f : 1.3f;
+        woMaxNow = (int) std::ceil(capMul * (float) maxPeriod) + 2;
+        // the output must be read late enough that every piece that touches it has been laid down:
+        // piece reach + input reach + distance to the nearest mark + search margin
+        kLat = (int) std::ceil((2.0f * capMul + 0.5f + 0.35f) * (float) maxPeriod) + 40;
+    }
+
+    // ---------- pitch analysis (same idea as the tuner: difference function on a decimated copy) ----------
+    void analyse()
+    {
+        const int N = kN;
+        const int maxLag = std::max(8, maxPeriod / dec);
+        const int minLag = std::max(2, minPeriod / dec);
+        const int total = N + maxLag + 2;
+        bool found = false;
+        float foundPeriod = period;
+        float centreBack = (float) (total / 2 * dec);
+
+        if (dw >= (long long) total)
         {
-            const int j = rev[(size_t) i];
-            if (j > i)
+            for (int i = 0; i < total; ++i)
+                tmp[(size_t) i] = decBuf[(size_t) ((dw - total + i) & 4095)];
+            float e = 0.0f;
+            for (int i = total - N; i < total; ++i) e += tmp[(size_t) i] * tmp[(size_t) i];
+            e /= (float) N;
+            if (e > 1.0e-7f)
             {
-                std::swap(a[(size_t) (2 * i)], a[(size_t) (2 * j)]);
-                std::swap(a[(size_t) (2 * i + 1)], a[(size_t) (2 * j + 1)]);
+                float run = 0.0f;
+                dn[0] = 1.0f;
+                for (int tau = 1; tau <= maxLag; ++tau)
+                {
+                    float sum = 0.0f;
+                    const float* a = tmp.data();
+                    const float* b = tmp.data() + tau;
+                    for (int j = 0; j < N; ++j) { const float d = a[j] - b[j]; sum += d * d; }
+                    run += sum;
+                    dn[(size_t) tau] = run > 1.0e-12f ? sum * (float) tau / run : 1.0f;
+                }
+                int best = -1;
+                for (int tau = minLag; tau < maxLag; ++tau)
+                    if (dn[(size_t) tau] < 0.15f)
+                    {
+                        while (tau + 1 < maxLag && dn[(size_t) tau + 1] < dn[(size_t) tau]) ++tau;
+                        best = tau;
+                        break;
+                    }
+                if (best < 0)
+                {
+                    float mn = 1.0e9f; int bi = -1;
+                    for (int tau = minLag; tau < maxLag; ++tau)
+                        if (dn[(size_t) tau] < mn) { mn = dn[(size_t) tau]; bi = tau; }
+                    if (mn < 0.35f) best = bi;
+                }
+                if (best >= 0 && voicedRun > 0)
+                {
+                    const float prevLag = period / (float) dec;
+                    if (std::abs(std::log2((float) best / prevLag)) > 0.35f)
+                    {
+                        const int lo = std::max(minLag, (int) (prevLag * 0.9f));
+                        const int hi = std::min(maxLag - 1, (int) (prevLag * 1.1f) + 1);
+                        int bi = -1; float mn = 1.0e9f;
+                        for (int tau = lo; tau <= hi; ++tau)
+                            if (dn[(size_t) tau] < mn) { mn = dn[(size_t) tau]; bi = tau; }
+                        if (bi > 0 && mn < 0.25f) best = bi;
+                    }
+                }
+                if (best >= 1 && best + 1 <= maxLag)
+                {
+                    const float a = dn[(size_t) best - 1], b = dn[(size_t) best], c = dn[(size_t) best + 1];
+                    const float den = a - 2.0f * b + c;
+                    const float delta = std::abs(den) > 1.0e-9f ? 0.5f * (a - c) / den : 0.0f;
+                    foundPeriod = ((float) best + std::max(-1.0f, std::min(1.0f, delta))) * (float) dec;
+                    centreBack = (float) (total - (N + best) / 2) * (float) dec;
+                    found = true;
+                }
             }
         }
-        for (int len = 2; len <= N; len <<= 1)
+
+        if (found)
         {
-            const int half = len / 2, step = N / len;
-            for (int i = 0; i < N; i += len)
-                for (int k = 0; k < half; ++k)
+            ++voicedRun; unvoicedRun = 0;
+            periodHist[0] = periodHist[1]; periodHist[1] = periodHist[2]; periodHist[2] = foundPeriod;
+            const float a = periodHist[0], b = periodHist[1], c = periodHist[2];
+            period = std::max(std::min(a, b), std::min(std::max(a, b), c));
+            period = std::max((float) minPeriod, std::min((float) maxPeriod, period));
+        }
+        else { ++unvoicedRun; voicedRun = 0; }
+
+        if (!voiced && voicedRun >= 2) voiced = true;
+        if (voiced && unvoicedRun >= 3) voiced = false;
+
+        Info inf;
+        inf.tc = w - 1 - (long long) centreBack;
+        inf.voiced = voiced;
+        inf.period = period;
+        infoRing[(size_t) (infoPos & 255)] = inf;
+        ++infoPos;
+        infoCount = std::min(infoCount + 1, 256);
+    }
+
+    Info infoAt(double t) const
+    {
+        if (infoCount == 0) return Info();
+        const int n = std::min(infoCount, 256);
+        Info e = infoRing[(size_t) ((infoPos - 1) & 255)];
+        for (int i = 0; i < n; ++i)
+        {
+            e = infoRing[(size_t) ((infoPos - 1 - i) & 255)];
+            if ((double) e.tc <= t) return e;
+        }
+        return e;
+    }
+
+    // ---------- reading the input ----------
+    float lpAt(double p) const
+    {
+        const long long i0 = (long long) std::floor(p);
+        const float f = (float) (p - (double) i0);
+        const float a = lpM[(size_t) (i0 & (long long) mask)];
+        const float b = lpM[(size_t) ((i0 + 1) & (long long) mask)];
+        return a + (b - a) * f;
+    }
+
+    static float cubic(const std::vector<float>& buf, long long mask, double p)
+    {
+        const long long i0 = (long long) std::floor(p);
+        const float f = (float) (p - (double) i0);
+        const float y0 = buf[(size_t) ((i0 - 1) & mask)];
+        const float y1 = buf[(size_t) (i0 & mask)];
+        const float y2 = buf[(size_t) ((i0 + 1) & mask)];
+        const float y3 = buf[(size_t) ((i0 + 2) & mask)];
+        const float c1 = 0.5f * (y2 - y0);
+        const float c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3;
+        const float c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2);
+        return ((c3 * f + c2) * f + c1) * f + y1;
+    }
+
+    // ---------- marks: one per period, all at the same point of the wave ----------
+    void pushMark(double pos)
+    {
+        markHead = (markHead + 1) % (int) marks.size();
+        marks[(size_t) markHead].pos = pos;
+        nMarks = std::min(nMarks + 1, (int) marks.size());
+    }
+
+    double lastMark() const { return marks[(size_t) markHead].pos; }
+
+    // make marks until there is one that reaches `upTo`
+    void ensureMarks(double upTo)
+    {
+        int guard = 0;
+        while ((nMarks == 0 || lastMark() < upTo) && guard++ < 48)
+        {
+            const double limit = (double) (w - 1) - (double) maxPeriod * 0.6;      // never look further than the input we have
+            if (nMarks == 0 || !markChainOk)
+            {
+                // start a new chain: the highest point of the (low-passed) wave in the next period
+                const double from = nMarks == 0 ? std::max(upTo - 2.0 * (double) maxPeriod, 0.0) : lastMark() + 1.0;
+                const Info inf = infoAt(from);
+                const float T = inf.period;
+                if (from + (double) T > limit) return;
+                double bestP = from; float bestV = -1.0e9f;
+                for (int k = 0; k < (int) T; ++k)
                 {
-                    const double wr = tw[(size_t) (2 * k * step)];
-                    const double wi = inverse ? -tw[(size_t) (2 * k * step + 1)] : tw[(size_t) (2 * k * step + 1)];
-                    const size_t p = (size_t) (2 * (i + k)), q = (size_t) (2 * (i + k + half));
-                    const double xr = a[q] * wr - a[q + 1] * wi;
-                    const double xi = a[q] * wi + a[q + 1] * wr;
-                    a[q] = a[p] - xr;     a[q + 1] = a[p + 1] - xi;
-                    a[p] += xr;           a[p + 1] += xi;
+                    const float v = lpAt(from + (double) k);
+                    if (v > bestV) { bestV = v; bestP = from + (double) k; }
                 }
+                pushMark(bestP);
+                markChainOk = true;
+                continue;
+            }
+            const double prev = lastMark();
+            const Info inf = infoAt(prev);
+            if (!inf.voiced)
+            {
+                markChainOk = false;
+                pushMark(prev + 0.006 * (double) fs);       // a placeholder so the time keeps moving
+                continue;
+            }
+            const float T = inf.period;
+            const double cand = prev + (double) T;
+            if (cand + 0.3 * (double) T + (double) T * 0.5 > limit) return;
+            // fine adjustment: the new piece should look like the previous one
+            const int half = std::max(8, (int) (T * 0.5f));
+            const int Wd = std::max(3, (int) (T * 0.2f));
+            float bestScore = -1.0e9f; int bestD = 0;
+            std::array<float, 512> sc {};
+            const int nsc = std::min(2 * Wd + 1, 512);
+            for (int d = -Wd; d <= Wd && d + Wd < nsc; ++d)
+            {
+                float dot = 0.0f, e1 = 1.0e-9f, e2 = 1.0e-9f;
+                for (int j = -half; j < half; j += 2)
+                {
+                    const float a = lpAt(prev + (double) j);
+                    const float b = lpAt(cand + (double) d + (double) j);
+                    dot += a * b; e1 += a * a; e2 += b * b;
+                }
+                const float s = dot / std::sqrt(e1 * e2) - 0.02f * (float) std::abs(d) / (float) Wd;
+                sc[(size_t) (d + Wd)] = s;
+                if (s > bestScore) { bestScore = s; bestD = d; }
+            }
+            double frac = 0.0;
+            if (bestD > -Wd && bestD < Wd)
+            {
+                const float a = sc[(size_t) (bestD - 1 + Wd)], b = sc[(size_t) (bestD + Wd)], c = sc[(size_t) (bestD + 1 + Wd)];
+                const float den = a - 2.0f * b + c;
+                if (std::abs(den) > 1.0e-9f) frac = std::max(-0.5, std::min(0.5, (double) (0.5f * (a - c) / den)));
+            }
+            pushMark(cand + (double) bestD + frac);
         }
     }
 
-    void frame(float P, float F)
+    // the mark nearest to time t (or t itself if there is none)
+    double nearestMark(double t, bool& ok) const
     {
-        const int half = N / 2;
-        // 1. window the last N samples
-        for (int n = 0; n < N; ++n)
+        ok = false;
+        double best = t, bd = 1.0e12;
+        for (int i = 0; i < nMarks; ++i)
         {
-            bufA[(size_t) (2 * n)] = (double) (inRing[(size_t) ((T - N + 1 + n) & (N - 1))] * hann[(size_t) n]);
-            bufA[(size_t) (2 * n + 1)] = 0.0;
+            const double p = marks[(size_t) ((markHead - i + (int) marks.size()) % (int) marks.size())].pos;
+            const double d = std::abs(p - t);
+            if (d < bd) { bd = d; best = p; ok = true; }
+            if (p < t - 2.0 * (double) maxPeriod) break;
         }
-        fft(bufA, false);
+        return best;
+    }
 
-        const double expct = 6.28318530718 * HOP / N;
-        for (int k = 0; k <= half; ++k)
-        {
-            const double re = bufA[(size_t) (2 * k)], im = bufA[(size_t) (2 * k + 1)];
-            mag[(size_t) k] = (float) std::sqrt(re * re + im * im);
-            const float ph = (float) std::atan2(im, re);
-            double d = (double) ph - (double) lastPhase[(size_t) k] - (double) k * expct;
-            lastPhase[(size_t) k] = ph;
-            d -= 6.28318530718 * std::floor(d / 6.28318530718 + 0.5);        // wrap to -pi..pi
-            freq[(size_t) k] = (float) ((double) k + d * OS / 6.28318530718);
-        }
+    // ---------- one piece ----------
+    void placeGrain(float pitchSt, float formantSt)
+    {
+        const double sj = nextS;
+        const Info inf = infoAt(sj);
+        const bool vc = inf.voiced;
+        const float Tin = vc ? inf.period : 0.006f * fs;
+        const float Pr = vc ? std::pow(2.0f, pitchSt / 12.0f) : 1.0f;
+        const float Fr = vc ? std::pow(2.0f, formantSt / 12.0f) : 1.0f;
+        const float Tout = Tin / Pr;
 
-        // 2. spectral envelope (cepstral smoothing of the log magnitude)
-        for (int k = 0; k < N; ++k)
+        double c = sj;                 // centre of the piece in the input
+        if (vc)
         {
-            const int kk = k <= half ? k : N - k;
-            bufB[(size_t) (2 * k)] = std::log((double) mag[(size_t) kk] + 1.0e-6);
-            bufB[(size_t) (2 * k + 1)] = 0.0;
-        }
-        fft(bufB, true);
-        const int Lq = 46;
-        for (int q = 0; q < N; ++q)
-        {
-            const int qq = q <= half ? q : N - q;
-            double w = 0.0;
-            if (qq < Lq)
-                w = 0.5 + 0.5 * std::cos(3.14159265358979 * qq / Lq);
-            bufB[(size_t) (2 * q)] *= w / N;
-            bufB[(size_t) (2 * q + 1)] = 0.0;
-        }
-        fft(bufB, false);
-        for (int k = 0; k <= half; ++k)
-            env[(size_t) k] = (float) std::exp(bufB[(size_t) (2 * k)]);
-
-        // 3. move the fine structure (whitened spectrum) by the pitch ratio
-        std::fill(synW.begin(), synW.end(), 0.0f);
-        std::fill(synF.begin(), synF.end(), 0.0f);
-        for (int k = 0; k <= half; ++k)
-            white[(size_t) k] = mag[(size_t) k] / (env[(size_t) k] + 1.0e-9f);
-        for (int idx = 0; idx <= half; ++idx)
-        {
-            const double src = (double) idx / (double) P;               // fractional source bin: the lobes move smoothly
-            if (src > (double) half) continue;
-            const int k0 = (int) src;
-            const float fr = (float) (src - (double) k0);
-            const int k1 = std::min(half, k0 + 1);
-            synW[(size_t) idx] = white[(size_t) k0] * (1.0f - fr) + white[(size_t) k1] * fr;
-            synF[(size_t) idx] = freq[(size_t) std::min(half, (int) std::lround(src))] * P;
+            ensureMarks(sj + (double) Tin);
+            bool ok = false;
+            const double mk = nearestMark(sj, ok);
+            if (ok && std::abs(mk - sj) < (double) Tin * 1.2) c = mk;
         }
 
-        // 4. put the envelope back, moved by the formant ratio
-        double eIn = 0.0, eOut = 0.0;
-        for (int k = 0; k <= half; ++k)
-        {
-            eIn += (double) mag[(size_t) k] * mag[(size_t) k];
-            const float pos = (float) k / F;
-            float e;
-            if (pos >= (float) half) e = env[(size_t) half];
-            else
-            {
-                const int i0 = (int) pos;
-                const float fr = pos - (float) i0;
-                e = env[(size_t) i0] * (1.0f - fr) + env[(size_t) (i0 + 1)] * fr;
-            }
-            fin[(size_t) k] = synW[(size_t) k] * e;
-            eOut += (double) fin[(size_t) k] * fin[(size_t) k];
-        }
-        // keep the loudness of the frame (moving partials around would otherwise thin it out)
-        const float norm = (float) std::sqrt((eIn + 1.0e-12) / (eOut + 1.0e-12));
-        // Phases. The partials (peaks of the spectrum) are followed like in a normal phase vocoder; every bin around a
-        // peak then keeps its phase relative to that peak ("phase locking"). That keeps each harmonic one clean
-        // sine-like line and removes the watery, phasey sound of a plain phase vocoder.
-        pkList.clear();
-        {
-            float mx = 0.0f;
-            for (int k = 0; k <= half; ++k) mx = std::max(mx, mag[(size_t) k]);
-            for (int k = 2; k <= half - 2; ++k)
-            {
-                const float m0 = mag[(size_t) k];
-                if (m0 > mag[(size_t) k - 1] && m0 >= mag[(size_t) k + 1] && m0 > mag[(size_t) k - 2]
-                    && m0 >= mag[(size_t) k + 2] && m0 > 1.0e-3f * mx)
-                    pkList.push_back(k);
-            }
-        }
-        if (P < 1.0f) pkList.clear();                 // phase locking only helps when the voice is moved up
-        const int nPk = (int) pkList.size();
-        if (nPk > 0)
-        {
-            int cur = 0;
-            for (int k = 0; k <= half; ++k)
-            {
-                while (cur + 1 < nPk && std::abs(k - pkList[(size_t) cur + 1]) < std::abs(k - pkList[(size_t) cur]))
-                    ++cur;
-                peakOf[(size_t) k] = pkList[(size_t) cur];
-            }
-            for (int i = 0; i < nPk; ++i)
-            {
-                const int pk = pkList[(size_t) i];
-                const int pOut = std::min(half, (int) std::lround((double) pk * P));
-                double tmp = (double) freq[(size_t) pk] * P - (double) pOut;
-                tmp = tmp * 6.28318530718 / OS + (double) pOut * expct;
-                sumPhase[(size_t) pOut] = (float) std::fmod((double) sumPhase[(size_t) pOut] + tmp, 6.28318530718);
-                peakPh[(size_t) pk] = (double) sumPhase[(size_t) pOut];
-            }
-        }
-        for (int k = 0; k <= half; ++k)
-        {
-            const float m = fin[(size_t) k] * std::min(norm, 8.0f);
-            double ph;
-            if (nPk > 0)
-            {
-                const int src = std::min(half, (int) std::lround((double) k / P));
-                const int pk = peakOf[(size_t) src];
-                ph = peakPh[(size_t) pk] + (double) lastPhase[(size_t) src] - (double) lastPhase[(size_t) pk];
-                sumPhase[(size_t) k] = (float) std::fmod(ph, 6.28318530718);
-            }
-            else
-            {
-                double tmp = (double) synF[(size_t) k] - (double) k;
-                tmp = tmp * 6.28318530718 / OS + (double) k * expct;
-                sumPhase[(size_t) k] = (float) std::fmod((double) sumPhase[(size_t) k] + tmp, 6.28318530718);
-                ph = (double) sumPhase[(size_t) k];
-            }
-            bufA[(size_t) (2 * k)] = (double) m * std::cos(ph);
-            bufA[(size_t) (2 * k + 1)] = (double) m * std::sin(ph);
-        }
-        for (int k = half + 1; k < N; ++k)
-        {
-            bufA[(size_t) (2 * k)] = bufA[(size_t) (2 * (N - k))];
-            bufA[(size_t) (2 * k + 1)] = -bufA[(size_t) (2 * (N - k) + 1)];
-        }
-        bufA[1] = 0.0;
-        bufA[(size_t) (2 * half + 1)] = 0.0;
-        fft(bufA, true);
+        // length of the piece: long enough to overlap the next one, never longer than the cap
+        float Wo = std::max(Tout, Tin / Fr);
+        Wo = std::min(Wo, capMul * Tin);
+        if (Wo * Fr > capMul * Tin) Wo = capMul * Tin / Fr;
+        Wo = std::max(Wo, 4.0f);
 
-        // 5. window again and add to the output (Hann x Hann at 4x overlap sums to 1.5)
-        const float sc = 1.0f / ((float) N * (0.375f * OS));
-        for (int n = 0; n < N; ++n)
+        const long long oc = (long long) std::llround(sj);
+        const double fracOff = sj - (double) oc;
+        const int n0 = (int) std::ceil(Wo);
+        for (int n = -n0; n <= n0; ++n)
         {
-            const size_t slot = (size_t) ((T - N + 1 + n) & (N - 1));
-            outRing[slot] += (float) bufA[(size_t) (2 * n)] * hann[(size_t) n] * sc;
+            const float u = (float) n / Wo;
+            if (u <= -1.0f || u >= 1.0f) continue;
+            const float win = 0.5f + 0.5f * std::cos(3.14159265f * u);
+            const double x = c + ((double) n - fracOff) * (double) Fr;
+            const size_t oi = (size_t) ((oc + n) & (long long) mask);
+            outL[oi] += win * cubic(inL, (long long) mask, x);
+            outR[oi] += win * cubic(inR, (long long) mask, x);
+            wsum[oi] += win;
         }
+        nextS += (double) std::max(8.0f, Tout);
     }
 };
 
-using PitchFormant = PitchFormantT<2048>;       // best quality (about 43 ms)
-using PitchFormantLive = PitchFormantT<512>;    // LIVE recording (about 11 ms)
+using PitchFormant = PsolaShifter;

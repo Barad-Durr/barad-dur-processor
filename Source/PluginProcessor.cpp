@@ -86,10 +86,11 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     ghostActive = false;
     pitchActive = false;
     liveMode = false;
-    for (int ch = 0; ch < 2; ++ch) { pitFx[ch].reset(); pitFxLive[ch].reset(); pitDly[ch].prepare(PitchFormant::kLat + 16); }
+    pit.prepare(sr);
+    for (int ch = 0; ch < 2; ++ch) { pitDly[ch].prepare(pit.latency() + 16); }
     setLatencySamples(tune.latency() + limLook);
     for (int ch = 0; ch < 2; ++ch)
-        { mixDly[ch].prepare(tune.latency() + ghostLat + PitchFormant::kLat + 16); ghostDly[ch].prepare(ghostLat + 16); limDly[ch].prepare(limLook + 8); }
+        { mixDly[ch].prepare(tune.latency() + ghostLat + pit.latency() + 16); ghostDly[ch].prepare(ghostLat + 16); limDly[ch].prepare(limLook + 8); }
     punchFast = punchSlow = 0.0f;
     satChain.prepare(sr);
     flanger.prepare(sr);
@@ -125,7 +126,6 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     delay.reset();
     heavy.reset();
     pitOnsetEnv = pitSilence = pitScoopEnv = pitDriftNz = pitDriftTgt = 0.0f; pitStSm = pitFSm = 0.0f;
-    pitEnvIn = pitEnvOut = 0.0f; pitGain = 1.0f;
     crushAcc = 1.0f;
     scopeCount = 0; histCount = 0; histMax = 0.0f; cpkIn = cpkOut = 0.0f;
     hInMax = 0.0f; hLimIn = 0.0f; hLimGmin = 1.0f; hOutL = hOutR = 0.0f; limEnvIn = limEnvOut = 0.0f; limAuto = 1.0f;
@@ -251,8 +251,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             liveMode = liveNow;
             liveSwitched = true;
             tune.setLive(liveMode);
-            for (int ch = 0; ch < 2; ++ch) { pitFx[ch].reset(); pitFxLive[ch].reset(); pitDly[ch].clear(); }
-            pitEnvIn = pitEnvOut = 0.0f; pitGain = 1.0f;
+            pit.setLive(liveMode);
+            for (int ch = 0; ch < 2; ++ch) pitDly[ch].clear();
         }
     }
     {
@@ -273,8 +273,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         if (want != pitchActive || liveSwitched)
         {
             pitchActive = want;
-            for (int ch = 0; ch < 2; ++ch) { pitFx[ch].reset(); pitFxLive[ch].reset(); pitDly[ch].clear(); }
-            pitEnvIn = pitEnvOut = 0.0f; pitGain = 1.0f;
+            pit.reset();
+            for (int ch = 0; ch < 2; ++ch) pitDly[ch].clear();
             setLatencySamples(tune.latency() + (ghostActive ? ghostLat : 0) + (pitchActive ? pitLat() : 0) + limLook);
         }
     }
@@ -411,24 +411,17 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             pitStSm += (stWant - pitStSm) * 0.002f;
             pitFSm += (fWant - pitFSm) * 0.002f;
 
-            float wet[2], dry[2];
-            float sIn = 0.0f, sOut = 0.0f;
+            float dry[2];
             for (int ch = 0; ch < 2; ++ch)
             {
                 pitDly[ch].push(x[ch]);
                 dry[ch] = pitDly[ch].read((float) pitLat() + 1.0f);
-                wet[ch] = liveMode ? pitFxLive[ch].process(x[ch], pitStSm, pitFSm) : pitFx[ch].process(x[ch], pitStSm, pitFSm);
-                sIn += dry[ch] * dry[ch];
-                sOut += wet[ch] * wet[ch];
             }
-            // the shifted voice is a little thinner: bring its loudness back to what went in
-            pitEnvIn += (sIn - pitEnvIn) * 0.0004f;
-            pitEnvOut += (sOut - pitEnvOut) * 0.0004f;
-            const float gT = juce::jlimit(0.5f, 3.0f, std::sqrt((pitEnvIn + 1.0e-9f) / (pitEnvOut + 1.0e-9f)));
-            pitGain += (gT - pitGain) * 0.001f;
+            float wl = x[0], wr = x[1];
+            pit.process(wl, wr, pitStSm, pitFSm);
             const float mixP = pv[pPitMix];
-            for (int ch = 0; ch < 2; ++ch)
-                x[ch] = dry[ch] * (1.0f - mixP) + wet[ch] * pitGain * mixP;
+            x[0] = dry[0] * (1.0f - mixP) + wl * mixP;
+            x[1] = dry[1] * (1.0f - mixP) + wr * mixP;
             pitStNow.store(pitStSm, std::memory_order_relaxed);
             pitFormNow.store(pitFSm, std::memory_order_relaxed);
         }
@@ -559,7 +552,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         stageMix(pv[pOnDess]);
 
         sv[0] = x[0]; sv[1] = x[1];
-        // ---- Barad-Dur effects ----
+        // ---- Alien effects ----
         const float speedHz = 0.5f * std::pow(32.0f, pv[pSpeed]);
         advance(helPhase, 6.0f * std::pow(8.0f, pv[pSpeed]) / fs);
         advance(panPhase, speedHz * 0.25f / fs);

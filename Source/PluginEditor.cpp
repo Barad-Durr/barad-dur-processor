@@ -726,7 +726,7 @@ void ScreenView::paint(juce::Graphics& g)
         frameImg = juce::Image(juce::Image::ARGB, getWidth() * 2, getHeight() * 2, true);
         juce::Graphics gi(frameImg);
         gi.addTransform(juce::AffineTransform::scale(2.0f));
-        drawHullPanel(gi, r, 13.0f, "BARADDUR AUDIO  //  PROCESSOR");
+        drawHullPanel(gi, r, 13.0f, "ALIEN AUDIO  //  PROCESSOR");
     }
     g.drawImage(frameImg, r);
     g.setColour(kDim.brighter(0.2f));
@@ -2986,13 +2986,13 @@ void BaradEditor::buildCache()
         drawHullPanel(g, pl, 4.0f);
         g.setFont(monoFont(10.0f, true));
         g.setColour(kLight);
-        g.drawText("BARADDUR", pl.withTrimmedTop(6.0f).removeFromTop(14.0f).toNearestInt(), juce::Justification::centred, false);
+        g.drawText("ALIEN", pl.withTrimmedTop(6.0f).removeFromTop(14.0f).toNearestInt(), juce::Justification::centred, false);
         g.setFont(monoFont(8.0f, true));
         g.setColour(kDim);
         g.drawText("AUDIO  //  MK-I", pl.withTrimmedTop(20.0f).removeFromTop(12.0f).toNearestInt(), juce::Justification::centred, false);
     }
 
-    // the BARAD-DUR title (a finished picture, so it looks the same on every computer)
+    // the ALIEN title (a finished picture, so it looks the same on every computer)
     {
         const auto title = juce::ImageFileFormat::loadFrom(BaradAssets::kTitlePng, (size_t) BaradAssets::kTitlePngSize);
         if (title.isValid())

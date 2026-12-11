@@ -31,7 +31,7 @@ public:
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
 
-    const juce::String getName() const override { return "Barad-Dur Processor"; }
+    const juce::String getName() const override { return "Alien Processor"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
@@ -160,10 +160,9 @@ private:
     CosmicVerb verbCosmic;
     ReverseVerb ghostRev;
     // PITCH stage
-    PitchFormant pitFx[2];
-    PitchFormantLive pitFxLive[2];
+    PitchFormant pit;
     bool liveMode = false;
-    int pitLat() const { return liveMode ? PitchFormantLive::kLat : PitchFormant::kLat; }
+    int pitLat() const { return pit.latency(); }
     DelayBuf pitDly[2];
     bool pitchActive = false;
     float pitOnsetEnv = 0.0f, pitSilence = 0.0f, pitScoopEnv = 0.0f, pitDriftNz = 0.0f, pitDriftTgt = 0.0f;
