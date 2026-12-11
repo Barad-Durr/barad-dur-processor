@@ -71,14 +71,14 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     for (int ch = 0; ch < 2; ++ch)
     {
         chBuf[ch].prepare((int) (fs * 0.1f) + 8);
-        dlyBuf[ch].prepare((int) (fs * 1.2f) + 8);
         stutBuf[ch].assign((size_t) sr, 0.0f);
         eqHp[ch].reset(); eqMud[ch].reset(); eqPres[ch].reset(); eqAir[ch].reset();
         dessLp[ch].reset();
         held[ch] = 0.0f;
-        dlyLp[ch] = 0.0f;
     }
     dblBuf.prepare((int) (fs * 0.1f) + 8);
+    delay.prepare(sr);
+    heavy.prepare(sr);
     tune.prepare(sr);
     limLook = std::max(16, (int) std::lround(0.0015 * sr));
     ghostRev.prepare(sr);
@@ -110,17 +110,19 @@ void BaradProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     gEnv = 0.0f; gGain = 1.0f; gOpen = true;
     cGr = 0.0f; cRms = 0.0f; cAvgGr = 0.0f;
     envHigh = envFull = 0.0f; dessG = 1.0f;
-    crushCount = 0;
     stutWrite = 0; stutStart = 0; stutLen = 1; stutPos = 0; stutWasOn = false;
     helPhase = panPhase = uwPhase = chPhase = 0.0f;
     flanger.reset();
     dblPh1 = 0.0f; dblPh2 = 0.37f;
-    ghoHp = 0.0f;
+    ghoHp = ghoHp2 = 0.0f; ghoLp[0] = ghoLp[1] = 0.0f;
     env = 0.0f; envG = 0.0f;
     relCoef = std::exp(-1.0f / (0.25f * fs));
     limG = 1.0f; limGs = 1.0f;
-    dlyTimeSm = 0.32f * fs;
+    delay.reset();
+    heavy.reset();
+    crushAcc = 1.0f;
     scopeCount = 0; histCount = 0; histMax = 0.0f; cpkIn = cpkOut = 0.0f;
+    hInMax = 0.0f; hLimIn = 0.0f; hLimGmin = 1.0f; hOutL = hOutR = 0.0f; limEnvIn = limEnvOut = 0.0f; limAuto = 1.0f;
 
     juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) samplesPerBlock, 2 };
     uwFilter.prepare(spec);
@@ -163,6 +165,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float fs = (float) sr;
     const bool stutOn = tgt(pStut) > 0.02f;
     const bool pingOn = tgt(pPing) > 0.5f;
+    flanger.setBlock(tgt(pFlgRate), tgt(pFlgDepth), tgt(pFlgFb));
+    delay.setBlock(tgt(pDlyTime), tgt(pDlyFb), pingOn, tgt(pDlyLow), 1500.0f * std::pow(10.67f, tgt(pDlyTone)), tgt(pDlyLofi));
 
     // ---------------- per-block coefficients ----------------
     {
@@ -204,6 +208,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const bool gateOn = tgt(pGateThr) > -79.5f;
     const float gThr = dbToLin(tgt(pGateThr));
     const float gAtkC = 1.0f - std::exp(-1.0f / (0.001f * fs));
+    const float gRange = dbToLin(std::min(-6.0f, tgt(pGateRange)));
     const float gRelC = 1.0f - std::exp(-1.0f / (std::max(1.0f, tgt(pGateRel)) * 0.001f * fs));
 
     const float cAmt = tgt(pCompress);
@@ -211,10 +216,13 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float cAtk = std::exp(-1.0f / (std::max(0.05f, tgt(pAttack)) * 0.001f * fs));
     const float cRel = std::exp(-1.0f / (std::max(1.0f, tgt(pRelease)) * 0.001f * fs));
 
+    const float ghoHpA = 1.0f - std::exp(-6.2831853f * std::max(20.0f, tgt(pGhostLow)) / fs);
+    const float ghoLpA = 1.0f - std::exp(-6.2831853f * std::min(0.45f * fs, 1500.0f * std::pow(10.67f, tgt(pGhostBright))) / fs);
     const float ghoRelCoef = std::exp(-1.0f / ((0.1f + 1.1f * tgt(pGhostRise)) * fs));
 
     const float limCeil = dbToLin(tgt(pLimCeil));
     const float limAtkC = 1.0f - std::exp(-1.0f / (0.25f * (float) limLook));
+    const float limAutoC = 1.0f - std::exp(-1.0f / (0.35f * fs));
     const float limRelC = 1.0f - std::exp(-1.0f / (std::max(1.0f, tgt(pLimRel)) * 0.001f * fs));
 
     {
@@ -285,6 +293,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         const float inLevel = std::max(std::abs(x[0]), std::abs(x[1]));
         peakIn = std::max(peakIn, inLevel);
+        hInMax = std::max(hInMax, inLevel);
 
         // feed the spectrum analyser (the voice as it comes in)
         fftFifo[(size_t) fftPos++] = 0.5f * (x[0] + x[1]);
@@ -324,7 +333,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             {
                 gOpen = true;
             }
-            const float target = gOpen ? 1.0f : 0.03f;
+            const float target = gOpen ? 1.0f : gRange;
             gGain += (target - gGain) * (target > gGain ? gAtkC : gRelC);
             x[0] *= gGain;
             x[1] *= gGain;
@@ -369,6 +378,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         // The classic fixed-threshold compressor. At the top of the COMPRESS knob the voice is also pushed
         // harder into it (up to +12 dB of drive), so 100% squeezes 10-15 dB. A part of what it squeezes is
         // given back as loudness, and the MAKEUP knob adds more.
+        const float cDry[2] = { x[0], x[1] };
         if (cAmt > 0.001f)
         {
             const float cThr = tgt(pCompThr);
@@ -406,6 +416,15 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             x[1] *= mk;
         }
 
+        {
+            // MIX: parallel compression (the squeezed voice blended with the untouched one)
+            const float cmx = juce::jlimit(0.0f, 1.0f, pv[pCompMix]);
+            if (cmx < 0.999f)
+            {
+                x[0] = cDry[0] + (x[0] - cDry[0]) * cmx;
+                x[1] = cDry[1] + (x[1] - cDry[1]) * cmx;
+            }
+        }
         stageMix(pv[pOnComp]);
         cpkOut = std::max(cpkOut, std::max(std::abs(x[0]), std::abs(x[1])));
 
@@ -413,7 +432,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         // ---- 3b. saturation: clean band "compander" (sandy air, close presence, fat body), no clipping at all ----
         if (satAmt > 0.002f)
         {
-            satChain.process(x, satAmt);
+            satChain.process(x, satAmt, tgt(pSatWeight), tgt(pSatSpark));
             x[0] *= satTrim;
             x[1] *= satTrim;
         }
@@ -463,17 +482,18 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
 
         // drive
         const float dst = pv[pDist];
-        const float drive = 1.0f + 30.0f * dst * dst;
         const float distBlend = std::min(1.0f, dst * 5.0f);
 
-        // crusher
+        // crusher: CRUSH = fewer bits, CRUSH RATE = lower sample rate (smooth steps), CRUSH MIX = how much of it is heard
         const bool crushOn = pv[pBits] > 0.001f || pv[pRate] > 0.001f;
         const float bitsV = 16.0f - 13.0f * pv[pBits];
         const float levels = std::pow(2.0f, bitsV - 1.0f);
-        const int crushFactor = 1 + (int) (pv[pRate] * pv[pRate] * 40.0f);
-        if (crushCount >= crushFactor)
-            crushCount = 0;
-        const float cm = pv[pCrushMix];
+        const float rateEff = juce::jlimit(0.0f, 1.0f, pv[pRate] + 0.5f * pv[pBits]);
+        crushAcc += 1.0f / (1.0f + rateEff * rateEff * 60.0f);
+        const bool crushGrab = crushAcc >= 1.0f;
+        if (crushGrab)
+            crushAcc -= 1.0f;
+        const float cm = pv[pCrushMix] * std::min(1.0f, (pv[pBits] + pv[pRate]) * 4.0f);
 
         // underwater
         const float und = pv[pUnder];
@@ -516,7 +536,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             // drive: adds the grit, then the level is matched back to what came in
             if (dst > 0.001f)
             {
-                const float d = std::tanh(v * drive);
+                const float d = heavy.process(ch, v, dst);
                 const float before = v;
                 v = v + (d - v) * distBlend;
                 dSumIn += before * before;
@@ -527,7 +547,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             // bit / rate crusher
             if (crushOn)
             {
-                if (crushCount == 0)
+                if (crushGrab)
                     held[ch] = std::round(v * levels) / levels;
                 v = v * (1.0f - cm) + held[ch] * cm;
             }
@@ -573,8 +593,6 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         {
             stutWrite = (stutWrite + 1) % stutSize;
         }
-        if (crushOn)
-            crushCount = (crushCount + 1) % crushFactor;
 
         stageMix(pv[pOnSfx]);
 
@@ -634,28 +652,10 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         sv[0] = x[0]; sv[1] = x[1];
         // ---- delay (ducked by the voice) ----
         {
-            const float t = pv[pDlyTime] * 0.001f * fs;
-            dlyTimeSm += 0.001f * (t - dlyTimeSm);
-            const float dL = dlyBuf[0].read(dlyTimeSm);
-            const float dR = dlyBuf[1].read(dlyTimeSm);
-            const float tc = 0.05f + 0.9f * pv[pDlyTone];
-            dlyLp[0] += tc * (dL - dlyLp[0]);
-            dlyLp[1] += tc * (dR - dlyLp[1]);
-            const float fb = pv[pDlyFb];
-            if (pingOn)
-            {
-                const float mono = 0.5f * (x[0] + x[1]);
-                dlyBuf[0].push(mono + fb * dlyLp[1]);
-                dlyBuf[1].push(fb * dlyLp[0]);
-            }
-            else
-            {
-                dlyBuf[0].push(x[0] + fb * dlyLp[0]);
-                dlyBuf[1].push(x[1] + fb * dlyLp[1]);
-            }
+            delay.tick(x[0], x[1]);
             const float dm = juce::jlimit(0.0f, 1.0f, pv[pDlyMix]);
-            x[0] += dlyLp[0] * dm * duck;
-            x[1] += dlyLp[1] * dm * duck;
+            x[0] += delay.wetL * dm * duck;
+            x[1] += delay.wetR * dm * duck;
         }
 
         stageMix(pv[pOnDelay]);
@@ -701,10 +701,17 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             const float xdL = ghostDly[0].read((float) ghostLat + 1.0f);
             const float xdR = ghostDly[1].read((float) ghostLat + 1.0f);
 
-            ghoHp += 0.04f * (ghostIn - ghoHp);
-            const float hpIn = ghostIn - ghoHp;
+            // LOW CUT: two gentle stages in front of the reverse reverb (the low end is what makes it boomy)
+            ghoHp += ghoHpA * (ghostIn - ghoHp);
+            const float hpMid = ghostIn - ghoHp;
+            ghoHp2 += ghoHpA * (hpMid - ghoHp2);
+            const float hpIn = hpMid - ghoHp2;
             float gL = 0.0f, gR = 0.0f;
             ghostRev.process(hpIn, gL, gR);
+            ghoLp[0] += ghoLpA * (gL - ghoLp[0]);        // BRIGHT: how much of the top end the swell keeps
+            ghoLp[1] += ghoLpA * (gR - ghoLp[1]);
+            gL = ghoLp[0];
+            gR = ghoLp[1];
             const float ga = pv[pGhost] * 2.2f * pv[pOnGhost];
             x[0] = xdL + gL * ga;
             x[1] = xdR + gR * ga;
@@ -713,14 +720,19 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         // ---- dry / wet, output level, limiter ----
         const float mixV = pv[pMix];
         const float outGain = dbToLin(pv[pOut]);
-        // THRESHOLD pushes the voice into a fixed ceiling: the lower it is, the louder and denser the result
+        // THRESHOLD pushes the voice into the ceiling: the lower it is, the more of the voice gets limited.
+        // AUTO LEVEL then brings the loudness back to what it was before the push, so you hear the limiter's density
+        // (and not just a louder signal). MAKEUP raises or lowers that matched level.
         const float push = 1.0f + (dbToLin(-pv[pLimGain]) - 1.0f) * pv[pOnLimit];
+        const float makeLin = dbToLin(pv[pLimMakeup]);
         mixDly[0].push(dryL);
         mixDly[1].push(dryR);
         const float dryDL = mixDly[0].read(latF + 1.0f);
         const float dryDR = mixDly[1].read(latF + 1.0f);
-        float y[2] = { (dryDL * (1.0f - mixV) + x[0] * mixV) * outGain * push,
-                       (dryDR * (1.0f - mixV) + x[1] * mixV) * outGain * push };
+        const float uL = (dryDL * (1.0f - mixV) + x[0] * mixV) * outGain * makeLin;
+        const float uR = (dryDR * (1.0f - mixV) + x[1] * mixV) * outGain * makeLin;
+        float y[2] = { uL * push, uR * push };
+        hLimIn = std::max(hLimIn, std::max(std::abs(uL), std::abs(uR)));
 
         const float pk = std::max(std::abs(y[0]), std::abs(y[1]));
         const float tgl = pk > limCeil ? limCeil / pk : 1.0f;
@@ -729,6 +741,7 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         else
             limG += (1.0f - limG) * limRelC;
         minLim = std::min(minLim, limG);
+        hLimGmin = std::min(hLimGmin, limG);
 
         // look-ahead: the voice is delayed a little, so the gain is already down when a peak arrives
         if (limG < limGs)
@@ -736,17 +749,34 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
         else
             limGs = limG;
 
+        float lo[2] = { 0.0f, 0.0f };
         for (int ch = 0; ch < 2; ++ch)
         {
             limDly[ch].push(y[ch]);
             const float yd = limDly[ch].read((float) limLook);
-            const float o = juce::jlimit(-limCeil, limCeil, yd * limGs);
+            lo[ch] = juce::jlimit(-limCeil, limCeil, yd * limGs);
+        }
+
+        // AUTO LEVEL: the loudness that went in (before the push) is matched by the loudness that comes out
+        {
+            limEnvIn += (0.5f * (uL * uL + uR * uR) - limEnvIn) * limAutoC;
+            limEnvOut += (0.5f * (lo[0] * lo[0] + lo[1] * lo[1]) - limEnvOut) * limAutoC;
+            const float gT = juce::jlimit(0.02f, 1.0f, std::sqrt((limEnvIn + 1.0e-9f) / (limEnvOut + 1.0e-9f)));
+            limAuto += (gT - limAuto) * 0.002f;
+        }
+        const float autoG = 1.0f + (limAuto - 1.0f) * pv[pOnLimit];
+
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float o = lo[ch] * autoG;
             io[ch][s] = o;
             peakOut[ch] = std::max(peakOut[ch], std::abs(o));
         }
 
         // ---- data for the display ----
         histMax = std::max(histMax, std::max(std::abs(io[0][s]), std::abs(io[1][s])));
+        hOutL = std::max(hOutL, std::abs(io[0][s]));
+        hOutR = std::max(hOutR, std::abs(io[1][s]));
         if (++histCount >= 1024)
         {
             histCount = 0;
@@ -754,6 +784,13 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
             histPeak[(size_t) hp].store(histMax);
             histCompIn[(size_t) hp].store(cpkIn);
             histCompOut[(size_t) hp].store(cpkOut);
+            histInPk[(size_t) hp].store(hInMax);
+            histGate[(size_t) hp].store(gGain);
+            histLimIn[(size_t) hp].store(hLimIn);
+            histLimGR[(size_t) hp].store(hLimGmin);
+            histOutL[(size_t) hp].store(hOutL);
+            histOutR[(size_t) hp].store(hOutR);
+            hInMax = 0.0f; hLimIn = 0.0f; hLimGmin = 1.0f; hOutL = hOutR = 0.0f;
             cpkIn = cpkOut = 0.0f;
             histPos.store((hp + 1) % kHist, std::memory_order_relaxed);
             histMax = 0.0f;
@@ -777,6 +814,8 @@ void BaradProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBu
     dessGR.store(20.0f * std::log10(std::max(minDess, 1.0e-4f)));
     limGR.store(20.0f * std::log10(std::max(minLim, 1.0e-4f)));
     gateOpen.store(gOpen ? 1.0f : 0.0f);
+    gateGainNow.store(gGain);
+    limThrDb.store(20.0f * std::log10(limCeil) + tgt(pLimGain) * (tgt(pOnLimit) > 0.5f ? 1.0f : 0.0f));
     ghostSwell.store(lastSwell);
 }
 

@@ -1,6 +1,5 @@
 #include "PluginEditor.h"
 #include "Assets.h"
-#include "Presets.h"
 
 namespace
 {
@@ -13,7 +12,7 @@ namespace
     const juce::Colour kDim     (130, 112, 170);
 
     const char* const kTabNames[NumPages] = {
-        "HOME", "TUNE", "GATE", "EQ", "COMP", "SATURATE", "DE-ESS", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMIT", "SFX", "PRESETS"
+        "HOME", "TUNE", "GATE", "EQ", "COMP", "SATURATE", "DE-ESS", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMIT", "SFX"
     };
 
     const std::vector<int>& pageKnobs(int page)
@@ -28,12 +27,11 @@ namespace
             { pDessAmt, pDessFreq },
             { pDblAmt, pDblWidth },
             { pChMix, pChDepth },
-            { pDlyMix, pDlyFb },
+            { pDlyMix, pDlyFb, pDlyLofi },
             { pVerbDecay, pVerbMix, pVerbBloom, pVerbSize },
             { pGhost },
-            { pLimGain },
-            { pDist, pBits, pFlgMix, pUnder, pPan, pSpeed, pHeli },
-            {}
+            { pLimGain, pLimMakeup },
+            { pDist, pBits, pFlgMix, pUnder, pPan, pSpeed, pHeli }
         };
         return t[(size_t) page];
     }
@@ -42,21 +40,20 @@ namespace
     const std::vector<int>& secondaryKnobs(int page)
     {
         static const std::vector<std::vector<int>> t = {
-            { pIn, pPunch, pMix, pOut },
-            {},
-            {},
-            { pMudF, pPresF },
-            {},
-            {},
-            {},
-            { pDblDet, pDblTime },
-            { pChRate },
-            { pDlyTime, pDlyTone },
-            { pVerbPre, pVerbMetal, pVerbLow },
-            {},
-            {},
-            {},
-            {}
+            { pIn, pPunch, pMix, pOut },                         // HOME
+            {},                                                  // TUNE
+            {},                                                  // GATE
+            { pMudF, pPresF },                                   // EQ
+            {},                                                  // COMP
+            {},                                                  // SATURATE
+            {},                                                  // DE-ESS
+            { pDblDet, pDblTime },                               // DOUBLE
+            { pChRate },                                         // CHORUS
+            { pDlyTime, pDlyTone, pDlyLow },                     // DELAY
+            { pVerbPre, pVerbMetal, pVerbLow },                  // VERB
+            { pGhostLow },                                       // GHOST
+            {},                                                  // LIMIT
+            { pFlgRate, pFlgFb, pRate, pCrushMix }               // SFX
         };
         return t[(size_t) page];
     }
@@ -680,8 +677,30 @@ void ScreenView::timerCallback()
     if (uiIn > hitSlow * 1.5f + 0.02f && uiTime - lastHit > 0.2f)
     {
         lastHit = uiTime;
-        hits.push_back({ uiTime, juce::jlimit(0.25f, 1.0f, uiIn * 2.5f) });
+        const float strength = juce::jlimit(0.25f, 1.0f, uiIn * 2.5f);
+        hits.push_back({ uiTime, strength });
+        if (page == PgVerb)
+        {
+            const float life0 = juce::jmin(3.0f, 0.8f + 0.5f * getP(pVerbDecay));
+            const int cnt = 8 + (int) (16.0f * strength);
+            for (int k = 0; k < cnt; ++k)
+            {
+                const float ang = uiRng.nextFloat() * 6.2831853f, sp = 50.0f + uiRng.nextFloat() * 120.0f * (0.6f + 0.5f * getP(pVerbSize));
+                const float life = life0 * (0.45f + uiRng.nextFloat() * 0.8f);
+                glints.push_back({ 0.0f, 0.0f, std::cos(ang) * sp, std::sin(ang) * sp, life, life, 0.7f + uiRng.nextFloat() * 1.3f });
+            }
+        }
     }
+    for (auto& s : glints)
+    {
+        s.x += s.vx * (1.0f / 30.0f);
+        s.y += s.vy * (1.0f / 30.0f);
+        s.vx *= 0.965f;
+        s.vy *= 0.965f;
+        s.life -= 1.0f / 30.0f;
+    }
+    glints.erase(std::remove_if(glints.begin(), glints.end(), [](const Glint& s) { return s.life <= 0.0f; }), glints.end());
+    if (glints.size() > 260) glints.erase(glints.begin(), glints.begin() + (long) (glints.size() - 260));
     hits.erase(std::remove_if(hits.begin(), hits.end(), [this](const Hit& h) { return uiTime - h.born > 14.0f; }), hits.end());
     if (hits.size() > 40) hits.erase(hits.begin());
     uiComp = uiComp * 0.8f + proc.compGR.load() * 0.2f;
@@ -698,7 +717,7 @@ void ScreenView::paint(juce::Graphics& g)
     auto r = getLocalBounds().toFloat();
     static const char* titles[NumPages] = {
         "LIVE VOICE", "PITCH CORRECTION  -  grey = you, purple = tuned", "NOISE GATE", "EQUALIZER  -  drag the dots", "COMPRESSOR  -  grey = you, purple = after", "SATURATION  -  live band lift", "DE-ESSER", "DOUBLER  /  STEREO FIELD",
-        "CHORUS  /  STEREO FIELD", "DELAY", "REVERB", "GHOST", "LIMITER", "SOUND FX", "PRESETS"
+        "CHORUS  /  STEREO FIELD", "DELAY  -  L / R", "REVERB", "GHOST", "LIMITER", "SOUND FX"
     };
     if (frameImg.isNull() || frameImg.getWidth() != getWidth() * 2 || frameImg.getHeight() != getHeight() * 2)
     {
@@ -732,10 +751,6 @@ void ScreenView::paint(juce::Graphics& g)
         case PgGhost:   paintGhost(g, area); break;
         case PgLimit:   paintLimit(g, area); break;
         default:
-            g.setColour(kDim);
-            g.setFont(monoFont(14.0f));
-            g.drawFittedText("Pick a preset on the right.\nEvery knob stays free after loading it.",
-                             area.toNearestInt(), juce::Justification::centred, 3);
             break;
     }
 
@@ -869,19 +884,134 @@ void ScreenView::paintTune(juce::Graphics& g, juce::Rectangle<float> a)
 
 void ScreenView::paintGate(juce::Graphics& g, juce::Rectangle<float> a)
 {
-    const bool open = proc.gateOpen.load() > 0.5f;
-    const float thr = getP(pGateThr);
-    auto bar = a.removeFromTop(30.0f);
-    drawBar(g, bar.reduced(0.0f, 6.0f), std::pow(juce::jlimit(0.0f, 1.0f, uiIn), 0.5f), kViolet);
-    // threshold marker
-    const float tx = bar.getX() + bar.getWidth() * std::pow(juce::Decibels::decibelsToGain(thr), 0.5f);
-    g.setColour(kPink);
-    g.fillRect(tx - 1.0f, bar.getY() + 2.0f, 2.0f, bar.getHeight() - 4.0f);
+    const float thrDb = getP(pGateThr);
+    const bool active = thrDb > -79.5f;
+    const float gRange = juce::Decibels::decibelsToGain(juce::jmin(-6.0f, getP(pGateRange)));
+    const float gain = proc.gateGainNow.load();
+    const bool open = proc.gateOpen.load() > 0.5f || !active;
 
-    g.setColour(open ? kPink : kDim);
-    g.setFont(monoFont(40.0f, true));
-    const bool active = thr > -79.5f;
-    g.drawText(!active ? "OFF" : (open ? "OPEN" : "CLOSED"), a.toNearestInt(), juce::Justification::centred, false);
+    auto dbUnit = [](float lin) { return juce::jlimit(0.0f, 1.0f, (20.0f * std::log10(std::max(lin, 1.0e-5f)) + 60.0f) / 60.0f); };
+
+    // ---------- top: the voice, 3 seconds of it. grey = what came in, violet = what got through, pink haze = what the gate cut ----------
+    auto scope = a.removeFromTop(a.getHeight() * 0.56f);
+    a.removeFromTop(8.0f);
+    g.setColour(juce::Colour(10, 6, 20));
+    g.fillPath(chamfer(scope, 6.0f));
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.strokePath(chamfer(scope.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+
+    auto plot = scope.reduced(10.0f, 12.0f);
+    const float cy = plot.getCentreY(), half = plot.getHeight() * 0.5f;
+    drawGrid(g, plot, 8, 4);
+    g.setColour(kViolet.withAlpha(0.22f));
+    g.drawHorizontalLine((int) cy, plot.getX(), plot.getRight());
+
+    const int n = BaradProcessor::kHist;
+    const int pos = proc.histPos.load();
+    const float bw = plot.getWidth() / (float) n;
+    for (int i = 0; i < n; ++i)
+    {
+        const int idx = (pos + i) % n;
+        const float inLin = proc.histInPk[(size_t) idx].load();
+        const float gt = active ? proc.histGate[(size_t) idx].load() : 1.0f;
+        const float hIn = dbUnit(inLin) * half;
+        const float hOut = dbUnit(inLin * gt) * half;
+        const float x = plot.getX() + (float) i * bw;
+        if (hIn < 0.5f)
+            continue;
+        g.setColour(kDim.withAlpha(0.30f));
+        g.fillRect(x, cy - hIn, bw - 0.6f, hIn * 2.0f);
+        if (hIn > hOut + 0.8f)
+        {
+            g.setColour(kPink.withAlpha(0.22f));
+            g.fillRect(x, cy - hIn, bw - 0.6f, hIn - hOut);
+            g.fillRect(x, cy + hOut, bw - 0.6f, hIn - hOut);
+        }
+        g.setColour(kViolet.interpolatedWith(kPink, (float) i / (float) n * 0.8f).withAlpha(0.95f));
+        g.fillRect(x, cy - hOut, bw - 0.6f, hOut * 2.0f);
+    }
+
+    if (active)
+    {
+        const float ty = dbUnit(juce::Decibels::decibelsToGain(thrDb)) * half;
+        const float dash[2] = { 5.0f, 4.0f };
+        g.setColour(kPink);
+        g.drawDashedLine(juce::Line<float>(plot.getX(), cy - ty, plot.getRight(), cy - ty), dash, 2, 1.4f);
+        g.drawDashedLine(juce::Line<float>(plot.getX(), cy + ty, plot.getRight(), cy + ty), dash, 2, 1.4f);
+        g.setFont(monoFont(9.0f, true));
+        g.drawText(juce::String(thrDb, 0) + " dB", plot.withHeight(12.0f).withY(cy - ty - 13.0f).toNearestInt(),
+                   juce::Justification::centredRight, false);
+    }
+    g.setFont(monoFont(9.0f, true));
+    g.setColour(kDim);
+    g.drawText("-3 s", plot.withHeight(12.0f).toNearestInt(), juce::Justification::centredLeft, false);
+    g.drawText("NOW", plot.withHeight(12.0f).withY(plot.getBottom() - 12.0f).toNearestInt(), juce::Justification::centredRight, false);
+
+    // ---------- bottom: a blast door. It opens while the voice is above the threshold and slams shut when it is not ----------
+    auto door = a;
+    g.setColour(juce::Colour(8, 5, 16));
+    g.fillPath(chamfer(door, 6.0f));
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.strokePath(chamfer(door.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+    auto in = door.reduced(8.0f);
+    const float dcx = in.getCentreX();
+    const float openAmt = active ? juce::jlimit(0.0f, 1.0f, (gain - gRange) / (1.0f - gRange + 1.0e-4f)) : 1.0f;
+    const float gapHalf = in.getWidth() * 0.5f * (0.03f + 0.97f * openAmt);
+
+    // the light behind the door
+    g.setGradientFill(juce::ColourGradient(kPink.withAlpha(0.10f + 0.40f * openAmt), dcx, in.getCentreY(),
+                                           juce::Colours::transparentBlack, dcx + in.getWidth() * 0.5f, in.getCentreY(), true));
+    g.fillRect(in);
+
+    // the voice, visible only through the opening
+    g.saveState();
+    g.reduceClipRegion(juce::Rectangle<float>(dcx - gapHalf, in.getY(), gapHalf * 2.0f, in.getHeight()).toNearestInt());
+    {
+        juce::Path wave;
+        const int sn = BaradProcessor::kScope;
+        const int sp = proc.scopePos.load();
+        const int pts = 160;
+        for (int i = 0; i < pts; ++i)
+        {
+            const int idx = (sp + i * (sn / pts)) % sn;
+            const float s = 0.5f * (proc.scopeL[(size_t) idx].load() + proc.scopeR[(size_t) idx].load());
+            const float x = in.getX() + in.getWidth() * (float) i / (float) (pts - 1);
+            const float y = in.getCentreY() - juce::jlimit(-1.0f, 1.0f, s * 3.0f) * in.getHeight() * 0.45f;
+            if (i == 0) wave.startNewSubPath(x, y); else wave.lineTo(x, y);
+        }
+        glowLine(g, wave, kPink, 1.4f);
+    }
+    g.restoreState();
+
+    // the two steel plates
+    auto plateL = juce::Rectangle<float>(in.getX(), in.getY(), juce::jmax(0.0f, dcx - gapHalf - in.getX()), in.getHeight());
+    auto plateR = juce::Rectangle<float>(dcx + gapHalf, in.getY(), juce::jmax(0.0f, in.getRight() - dcx - gapHalf), in.getHeight());
+    for (int side = 0; side < 2; ++side)
+    {
+        auto p = side == 0 ? plateL : plateR;
+        if (p.getWidth() < 2.0f)
+            continue;
+        g.setGradientFill(juce::ColourGradient(juce::Colour(92, 80, 128), p.getX(), p.getY(),
+                                               juce::Colour(30, 24, 52), p.getX(), p.getBottom(), false));
+        g.fillRect(p);
+        g.setColour(juce::Colours::white.withAlpha(0.10f));
+        g.drawHorizontalLine((int) p.getY() + 1, p.getX(), p.getRight());
+        // hazard stripe on the edge that closes
+        const auto stripe = side == 0 ? p.removeFromRight(juce::jmin(12.0f, p.getWidth()))
+                                      : p.removeFromLeft(juce::jmin(12.0f, p.getWidth()));
+        drawHazard(g, stripe);
+        if (p.getWidth() > 56.0f)
+        {
+            drawVents(g, p.getX() + 18.0f, p.getCentreY() - 2.0f, juce::jmin(5, (int) ((p.getWidth() - 30.0f) / 8.0f)));
+            drawRivet(g, p.getX() + 8.0f, p.getY() + 9.0f, 3.0f);
+            drawRivet(g, p.getX() + 8.0f, p.getBottom() - 9.0f, 3.0f);
+        }
+    }
+
+    g.setFont(monoFont(11.0f, true));
+    g.setColour((open ? kPink : kDim).brighter(0.3f));
+    g.drawText(!active ? "BYPASS" : (open ? "OPEN" : "CLOSED"), door.withHeight(18.0f).translated(0.0f, 4.0f).toNearestInt(),
+               juce::Justification::centred, false);
 }
 
 juce::Rectangle<float> ScreenView::eqPlot() const
@@ -1309,32 +1439,186 @@ void ScreenView::paintCrush(juce::Graphics& g, juce::Rectangle<float> a)
 
 void ScreenView::paintStereo(juce::Graphics& g, juce::Rectangle<float> a)
 {
-    const float sz = std::min(a.getWidth(), a.getHeight());
-    auto sq = juce::Rectangle<float>(a.getCentreX() - sz * 0.5f, a.getCentreY() - sz * 0.5f, sz, sz);
-    g.setColour(kViolet.withAlpha(0.25f));
-    g.drawLine(sq.getX(), sq.getBottom(), sq.getRight(), sq.getY());
-    g.drawLine(sq.getX(), sq.getY(), sq.getRight(), sq.getBottom());
-    g.drawLine(sq.getCentreX(), sq.getY(), sq.getCentreX(), sq.getBottom());
-    g.drawEllipse(sq.reduced(sz * 0.05f), 1.0f);
+    const bool isDouble = page == PgDouble;
+    const float twoPi = 6.2831853f;
+
+    // ---- what the output really does (from the last 85 ms of audio) ----
+    {
+        const int n = BaradProcessor::kScope;
+        double sLL = 0.0, sRR = 0.0, sLR = 0.0, sMM = 0.0, sSS = 0.0;
+        for (int i = 0; i < n; ++i)
+        {
+            const float l = proc.scopeL[(size_t) i].load(), r = proc.scopeR[(size_t) i].load();
+            sLL += l * l; sRR += r * r; sLR += l * r;
+            const float m = 0.5f * (l + r), s = 0.5f * (l - r);
+            sMM += m * m; sSS += s * s;
+        }
+        const float corr = (sLL + sRR) > 1.0e-7 ? (float) (sLR / std::sqrt(sLL * sRR + 1.0e-12)) : stCorr;
+        const float wid = (sMM + sSS) > 1.0e-7 ? (float) std::sqrt(sSS / (sMM + 1.0e-9)) : stWidth;
+        stCorr += (juce::jlimit(-1.0f, 1.0f, corr) - stCorr) * 0.12f;
+        stWidth += (juce::jlimit(0.0f, 2.0f, wid) - stWidth) * 0.12f;
+    }
+
+    auto meters = a.removeFromBottom(58.0f);
+    auto arc = a;
+    g.setColour(juce::Colour(10, 6, 20));
+    g.fillPath(chamfer(arc, 6.0f));
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.strokePath(chamfer(arc.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+
+    const float cx = arc.getCentreX();
+    const float baseY = arc.getBottom() - 16.0f;
+    const float R = juce::jmin(arc.getWidth() * 0.5f - 14.0f, arc.getHeight() - 34.0f);
+    auto at = [&](float ang, float rad) { return juce::Point<float>(cx + rad * std::sin(ang), baseY - rad * std::cos(ang)); };
+
+    g.saveState();
+    g.reduceClipRegion(arc.reduced(1.0f).toNearestInt());
+
+    // the stage: rings and spokes
+    for (int k = 1; k <= 3; ++k)
+    {
+        juce::Path ring;
+        ring.addCentredArc(cx, baseY, R * (float) k / 3.0f, R * (float) k / 3.0f, 0.0f, -1.5707963f, 1.5707963f, true);
+        g.setColour(kViolet.withAlpha(k == 3 ? 0.55f : 0.22f));
+        g.strokePath(ring, juce::PathStrokeType(k == 3 ? 1.6f : 1.0f));
+    }
+    for (int d = -60; d <= 60; d += 30)
+    {
+        const float ang = (float) d * 0.0174533f;
+        g.setColour(kViolet.withAlpha(d == 0 ? 0.35f : 0.14f));
+        g.drawLine(cx, baseY, at(ang, R).x, at(ang, R).y, 1.0f);
+    }
+    g.setColour(kViolet.withAlpha(0.5f));
+    g.drawLine(cx - R, baseY, cx + R, baseY, 1.2f);
     g.setFont(monoFont(10.0f, true));
     g.setColour(kDim);
-    g.drawText("L", (int) sq.getX() + 2, (int) sq.getY() + 2, 20, 12, juce::Justification::centredLeft, false);
-    g.drawText("R", (int) sq.getRight() - 22, (int) sq.getY() + 2, 20, 12, juce::Justification::centredRight, false);
+    g.drawText("L", (int) (cx - R) - 2, (int) baseY - 14, 18, 12, juce::Justification::centredLeft, false);
+    g.drawText("R", (int) (cx + R) - 16, (int) baseY - 14, 18, 12, juce::Justification::centredRight, false);
+    g.drawText("C", (int) cx - 9, (int) (baseY - R) - 2, 18, 12, juce::Justification::centred, false);
 
-    const int n = BaradProcessor::kScope;
-    const int pos = proc.scopePos.load();
-    for (int i = 0; i < n; ++i)
+    // the real signal: a fan of dots. A straight vertical line = mono, a wide cloud = wide stereo
     {
-        const int idx = (pos + i) % n;
-        const float l = proc.scopeL[(size_t) idx].load();
-        const float r = proc.scopeR[(size_t) idx].load();
-        const float mid = (l + r) * 0.5f, side = (l - r) * 0.5f;
-        const float px = sq.getCentreX() + juce::jlimit(-1.0f, 1.0f, side * 1.6f) * sq.getWidth() * 0.5f;
-        const float py = sq.getCentreY() - juce::jlimit(-1.0f, 1.0f, mid * 1.6f) * sq.getHeight() * 0.5f;
-        const float age = (float) i / (float) n;
-        g.setColour(kViolet.interpolatedWith(kPink, age).withAlpha(0.15f + 0.6f * age));
-        g.fillEllipse(px - 1.5f, py - 1.5f, 3.0f, 3.0f);
+        const int n = BaradProcessor::kScope;
+        const int sp = proc.scopePos.load();
+        for (int i = 0; i < n; ++i)
+        {
+            const int idx = (sp + i) % n;
+            const float l = proc.scopeL[(size_t) idx].load(), r = proc.scopeR[(size_t) idx].load();
+            const float mid = std::abs(l + r) * 0.5f, side = (l - r) * 0.5f;
+            const float px = cx + juce::jlimit(-1.0f, 1.0f, side * 3.2f) * R;
+            const float py = baseY - juce::jlimit(0.0f, 1.0f, mid * 3.2f) * R;
+            const float age = (float) i / (float) n;
+            g.setColour(kViolet.interpolatedWith(kPink, age).withAlpha(0.08f + 0.5f * age * age));
+            g.fillEllipse(px - 1.3f, py - 1.3f, 2.6f, 2.6f);
+        }
     }
+
+    // the voices as glowing orbs on the stage
+    auto orb = [&](juce::Point<float> p, float size, juce::Colour c, float alpha)
+    {
+        g.setGradientFill(juce::ColourGradient(c.withAlpha(0.55f * alpha), p.x, p.y, juce::Colours::transparentBlack, p.x + size * 2.6f, p.y, true));
+        g.fillEllipse(p.x - size * 2.6f, p.y - size * 2.6f, size * 5.2f, size * 5.2f);
+        g.setColour(c.brighter(0.4f).withAlpha(alpha));
+        g.fillEllipse(p.x - size, p.y - size, size * 2.0f, size * 2.0f);
+        g.setColour(juce::Colours::white.withAlpha(0.7f * alpha));
+        g.fillEllipse(p.x - size * 0.35f, p.y - size * 0.55f, size * 0.7f, size * 0.5f);
+    };
+    const float t = uiTime;
+    if (isDouble)
+    {
+        const float amt = getP(pDblAmt), w = getP(pDblWidth), det = getP(pDblDet), tm = getP(pDblTime);
+        const float size = 5.0f + 9.0f * amt;
+        orb(at(0.0f, R * 0.42f), 6.0f, kLight, 1.0f);                      // the original voice, in the middle
+        for (int v = 0; v < 2; ++v)
+        {
+            const float sgn = v == 0 ? -1.0f : 1.0f;
+            for (int k = 5; k >= 0; --k)
+            {
+                const float tt = t - (float) k * 0.05f;
+                const float wob = det * 0.16f * std::sin(twoPi * (v == 0 ? 0.31f : 0.43f) * tt * 3.0f);
+                const float ang = sgn * (0.12f + w * 1.25f) + wob;
+                const float rad = R * (0.62f + 0.16f * det * std::sin(twoPi * (v == 0 ? 0.37f : 0.51f) * tt * 3.0f));
+                const auto p = at(ang, rad);
+                if (k == 0)
+                {
+                    g.setColour(kViolet.withAlpha(0.35f));
+                    g.drawLine(at(0.0f, R * 0.42f).x, at(0.0f, R * 0.42f).y, p.x, p.y, 1.0f);
+                    orb(p, size, v == 0 ? kViolet : kPink, 0.35f + 0.65f * amt);
+                }
+                else
+                {
+                    g.setColour((v == 0 ? kViolet : kPink).withAlpha(0.05f * (6.0f - (float) k) * (0.3f + amt)));
+                    g.fillEllipse(p.x - size * 0.6f, p.y - size * 0.6f, size * 1.2f, size * 1.2f);
+                }
+            }
+        }
+        g.setFont(monoFont(9.0f, true));
+        g.setColour(kDim);
+        g.drawText("+" + juce::String(tm, 0) + " ms", juce::Rectangle<int>((int) (cx - 40.0f), (int) (baseY - R * 0.42f - 28.0f), 80, 12), juce::Justification::centred, false);
+    }
+    else
+    {
+        const float mix = getP(pChMix), depth = getP(pChDepth), rate = getP(pChRate);
+        const float size = 5.0f + 9.0f * mix;
+        orb(at(0.0f, R * 0.42f), 6.0f, kLight, 1.0f);
+        for (int v = 0; v < 2; ++v)
+        {
+            const float sgn = v == 0 ? -1.0f : 1.0f;
+            for (int k = 7; k >= 0; --k)
+            {
+                const float tt = t - (float) k * 0.045f;
+                const float s = std::sin(twoPi * rate * 0.5f * tt) * sgn;       // left and right swing against each other
+                const float ang = sgn * 0.5f + s * (0.15f + 0.9f * depth);
+                const auto p = at(ang, R * (0.64f + 0.1f * std::cos(twoPi * rate * 0.5f * tt) * depth));
+                if (k == 0)
+                    orb(p, size, v == 0 ? kViolet : kPink, 0.35f + 0.65f * mix);
+                else
+                {
+                    g.setColour((v == 0 ? kViolet : kPink).withAlpha(0.045f * (8.0f - (float) k) * (0.3f + mix)));
+                    g.fillEllipse(p.x - size * 0.55f, p.y - size * 0.55f, size * 1.1f, size * 1.1f);
+                }
+            }
+        }
+        g.setFont(monoFont(9.0f, true));
+        g.setColour(kDim);
+        g.drawText(juce::String(rate, 2) + " Hz", juce::Rectangle<int>((int) (cx - 40.0f), (int) (baseY - R * 0.42f - 28.0f), 80, 12), juce::Justification::centred, false);
+    }
+    g.restoreState();
+
+    // ---- two meters: how wide the sound is, and how well left and right agree ----
+    meters.removeFromTop(6.0f);
+    auto row = [&](juce::Rectangle<float> r, const char* name, float v01, bool centred, const juce::String& text)
+    {
+        g.setFont(monoFont(9.0f, true));
+        g.setColour(kDim.brighter(0.3f));
+        g.drawText(name, r.removeFromLeft(86.0f).toNearestInt(), juce::Justification::centredLeft, false);
+        g.setColour(kLight);
+        g.drawText(text, r.removeFromRight(56.0f).toNearestInt(), juce::Justification::centredRight, false);
+        auto bar = r.reduced(0.0f, 4.0f);
+        g.setColour(juce::Colour(14, 9, 26));
+        g.fillRect(bar.expanded(1.5f));
+        g.setColour(kViolet.withAlpha(0.35f));
+        g.drawRect(bar.expanded(1.5f), 1.0f);
+        const int segs = 36;
+        const float sw = bar.getWidth() / (float) segs;
+        for (int i = 0; i < segs; ++i)
+        {
+            const float p0 = (float) i / (float) segs, p1 = (float) (i + 1) / (float) segs;
+            bool lit;
+            if (centred) lit = v01 >= 0.5f ? (p1 > 0.5f && p0 < v01) : (p0 < 0.5f && p1 > v01);
+            else lit = p0 < v01;
+            juce::Colour c = (centred && p1 <= 0.5f) ? kPink : kViolet.interpolatedWith(kPink, p0 * 0.7f);
+            g.setColour(lit ? c : juce::Colour(34, 22, 60));
+            g.fillRect(bar.getX() + (float) i * sw + 0.5f, bar.getY() + 1.0f, sw - 1.2f, bar.getHeight() - 2.0f);
+        }
+        if (centred)
+        {
+            g.setColour(kLight.withAlpha(0.7f));
+            g.drawVerticalLine((int) bar.getCentreX(), bar.getY() - 2.0f, bar.getBottom() + 2.0f);
+        }
+    };
+    row(meters.removeFromTop(24.0f), "WIDTH", juce::jlimit(0.0f, 1.0f, stWidth * 0.5f), false, juce::String((int) std::lround(stWidth * 100.0f)) + " %");
+    row(meters.removeFromTop(24.0f), "CORRELATION", 0.5f + 0.5f * stCorr, true, juce::String(stCorr, 2));
 }
 
 void ScreenView::paintSfx(juce::Graphics& g, juce::Rectangle<float> a)
@@ -1342,7 +1626,7 @@ void ScreenView::paintSfx(juce::Graphics& g, juce::Rectangle<float> a)
     struct Lane { const char* name; float v; };
     const float speed = 0.25f + 2.2f * getP(pSpeed);
     const Lane lanes[6] = {
-        { "DRIVE", getP(pDist) }, { "CRUSH", getP(pBits) }, { "FLANGER", getP(pFlgMix) },
+        { "DRIVE", getP(pDist) }, { "CRUSH", juce::jmax(getP(pBits), getP(pRate)) }, { "FLANGER", getP(pFlgMix) },
         { "UNDERWATER", getP(pUnder) }, { "PAN", getP(pPan) }, { "HELICOPTER", getP(pHeli) }
     };
 
@@ -1381,7 +1665,7 @@ void ScreenView::paintSfx(juce::Graphics& g, juce::Rectangle<float> a)
         juce::Path main, ghost;
         if (i == 0)          // drive: the wave gets squared off
         {
-            const float drive = 1.0f + 14.0f * v * v, comp = 1.0f / (1.0f + v * 1.5f), blend = std::min(1.0f, v * 5.0f);
+            const float drive = 1.0f + 60.0f * v * v, comp = 1.0f / (1.0f + v * 1.5f), blend = std::min(1.0f, v * 5.0f);
             for (int k = 0; k <= N; ++k)
             {
                 const float s = std::sin(twoPi * 2.0f * (float) k / (float) N - sinPh) * 0.9f;
@@ -1394,7 +1678,7 @@ void ScreenView::paintSfx(juce::Graphics& g, juce::Rectangle<float> a)
         else if (i == 1)     // crush: the wave turns into steps
         {
             const float levels = 2.0f + (1.0f - v) * 12.0f;
-            const int hold = 1 + (int) (v * 7.0f);
+            const int hold = 1 + (int) (juce::jlimit(0.0f, 1.0f, getP(pRate) + 0.5f * getP(pBits)) * 7.0f);
             float held = 0.0f;
             for (int k = 0; k <= N; ++k)
             {
@@ -1534,104 +1818,367 @@ void ScreenView::paintUnder(juce::Graphics& g, juce::Rectangle<float> a)
 
 void ScreenView::paintDelay(juce::Graphics& g, juce::Rectangle<float> a)
 {
-    // two speakers (left, right). Every time you sing a new word they light up when its echoes come back.
-    const float t = getP(pDlyTime) / 1000.0f, fb = getP(pDlyFb);
+    const float timeMs = getP(pDlyTime), fb = getP(pDlyFb), lofi = getP(pDlyLofi);
+    const float lowHz = getP(pDlyLow), highHz = 1500.0f * std::pow(10.67f, getP(pDlyTone));
     const bool ping = getP(pPing) > 0.5f;
-    g.saveState();
-    g.reduceClipRegion(a.toNearestInt());
-    const float cy = a.getCentreY();
-    const juce::Point<float> sp[2] = { { a.getX() + a.getWidth() * 0.2f, cy }, { a.getRight() - a.getWidth() * 0.2f, cy } };
-    const float base = std::min(a.getWidth() * 0.16f, a.getHeight() * 0.3f);
 
-    g.setColour(kViolet.withAlpha(ping ? 0.35f : 0.12f));
-    g.drawLine(sp[0].x, cy, sp[1].x, cy, 1.0f);
-    for (int s = 0; s < 2; ++s)
+    auto lanes = a.removeFromTop(a.getHeight() * 0.42f);
+    a.removeFromTop(6.0f);
+    auto stairs = a.removeFromTop(a.getHeight() * 0.46f);
+    a.removeFromTop(6.0f);
+    auto filt = a;
+
+    auto box = [&](juce::Rectangle<float> r)
     {
+        g.setColour(juce::Colour(10, 6, 20));
+        g.fillPath(chamfer(r, 6.0f));
         g.setColour(kViolet.withAlpha(0.35f));
-        g.drawEllipse(sp[s].x - base * 0.5f, cy - base * 0.5f, base, base, 1.5f);
-        g.setColour(kViolet.withAlpha(0.10f));
-        g.fillEllipse(sp[s].x - base * 0.5f, cy - base * 0.5f, base, base);
-    }
+        g.strokePath(chamfer(r.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+    };
 
-    for (const auto& h : hits)
+    // LO-FI makes the pictures coarse as well: fewer steps, wider blocks
+    const int blockCols = 1 + (int) (lofi * 5.0f);
+    const float levels = 32.0f - 26.0f * lofi;
+    auto crushV = [&](float v) { return lofi > 0.02f ? std::round(v * levels) / levels : v; };
+
+    // ---------- 1. the two ears: what really comes out on the left and on the right (3 seconds) ----------
+    box(lanes);
     {
-        const float age = uiTime - h.born;
-        for (int k = 1; k <= 14; ++k)
+        auto in = lanes.reduced(8.0f, 6.0f);
+        in.removeFromLeft(14.0f);
+        const int n = BaradProcessor::kHist;
+        const int pos = proc.histPos.load();
+        const float laneH = (in.getHeight() - 4.0f) * 0.5f;
+        for (int ch = 0; ch < 2; ++ch)
         {
-            const float lvl = h.strength * std::pow(fb, (float) k);
-            if (lvl < 0.015f)
-                break;
-            const float da = age - (float) k * t;
-            if (da < 0.0f || da > 0.8f)
-                continue;
-            const float life = 1.0f - da / 0.8f;
-            for (int s = 0; s < 2; ++s)
+            auto lane = juce::Rectangle<float>(in.getX(), in.getY() + (float) ch * (laneH + 4.0f), in.getWidth(), laneH);
+            g.setColour(juce::Colour(18, 11, 34));
+            g.fillRect(lane);
+            g.setFont(monoFont(10.0f, true));
+            g.setColour(ch == 0 ? kViolet : kPink);
+            g.drawText(ch == 0 ? "L" : "R", juce::Rectangle<int>((int) in.getX() - 14, (int) lane.getY(), 12, (int) laneH), juce::Justification::centred, false);
+            const float bw = lane.getWidth() / (float) n;
+            for (int i = 0; i < n; ++i)
             {
-                if (ping && ((k % 2 == 1) != (s == 0)))
+                const int c0 = (i / blockCols) * blockCols;
+                const int idx = (pos + c0) % n;
+                const float v = ch == 0 ? proc.histOutL[(size_t) idx].load() : proc.histOutR[(size_t) idx].load();
+                const float h = crushV(std::pow(juce::jlimit(0.0f, 1.0f, v * 1.4f), 0.55f)) * laneH;
+                if (h < 0.6f)
                     continue;
-                const float r = base * 0.5f + da * base * 1.4f;
-                const auto c = kViolet.interpolatedWith(kPink, juce::jmin(1.0f, (float) k / 8.0f));
-                g.setColour(c.withAlpha(0.35f * lvl * life));
-                g.fillEllipse(sp[s].x - r, cy - r, r * 2.0f, r * 2.0f);
-                g.setColour(c.withAlpha(juce::jmin(1.0f, lvl * 1.4f) * life));
-                g.drawEllipse(sp[s].x - r, cy - r, r * 2.0f, r * 2.0f, 1.0f + 2.0f * lvl);
+                const float age = (float) i / (float) n;
+                const auto c = (ch == 0 ? kViolet : kPink).withAlpha(0.35f + 0.65f * age);
+                g.setColour(c);
+                g.fillRect(lane.getX() + (float) i * bw, lane.getBottom() - h, bw - 0.5f, h);
+            }
+            if (lofi > 0.05f)                                   // grain
+            {
+                g.setColour(kLight.withAlpha(0.10f + 0.2f * lofi));
+                for (int k = 0; k < (int) (30.0f * lofi); ++k)
+                    g.fillRect(lane.getX() + uiRng.nextFloat() * lane.getWidth(), lane.getY() + uiRng.nextFloat() * laneH, 1.5f, 1.5f);
             }
         }
+        if (ping)
+        {
+            g.setFont(monoFont(9.0f, true));
+            g.setColour(kLight.withAlpha(0.7f));
+            g.drawText("PING-PONG", lanes.reduced(10.0f, 5.0f).toNearestInt(), juce::Justification::topRight, false);
+        }
     }
-    g.restoreState();
+
+    // ---------- 2. the echoes one after another: the first eight repeats, how loud each one is, and in which ear ----------
+    box(stairs);
+    {
+        auto in = stairs.reduced(10.0f, 8.0f);
+        auto labelR = in.removeFromBottom(12.0f);
+        const int count = 8;
+        const float cw = in.getWidth() / (float) count;
+        for (int k = 0; k < count; ++k)
+        {
+            // ping-pong: left, right, left, right, each pair at one level. normal: both ears together, one level per repeat
+            const float lvl = ping ? std::pow(fb, (float) (k / 2)) : std::pow(fb, (float) k);
+            const float lv = crushV(lvl);
+            const float bh = in.getHeight() * lv;
+            const float x0 = in.getX() + (float) k * cw;
+            const juce::Colour cc = kViolet.interpolatedWith(kPink, (float) k / 7.0f);
+            if (ping)
+            {
+                const bool left = (k % 2 == 0);
+                auto bar = juce::Rectangle<float>(x0 + cw * 0.18f, in.getBottom() - bh, cw * 0.64f, bh);
+                g.setColour(cc.withAlpha(0.30f));
+                g.fillRect(bar.expanded(1.5f));
+                g.setColour(cc);
+                g.fillRect(bar);
+                g.setColour(juce::Colours::white.withAlpha(0.8f));
+                g.setFont(monoFont(8.0f, true));
+                g.drawText(left ? "L" : "R", juce::Rectangle<int>((int) x0, (int) (in.getBottom() - bh) - 11, (int) cw, 10), juce::Justification::centred, false);
+            }
+            else
+            {
+                for (int s = 0; s < 2; ++s)
+                {
+                    auto bar = juce::Rectangle<float>(x0 + cw * (0.10f + 0.43f * (float) s), in.getBottom() - bh, cw * 0.37f, bh);
+                    g.setColour((s == 0 ? kViolet : kPink).interpolatedWith(cc, 0.4f));
+                    g.fillRect(bar);
+                }
+            }
+        }
+        g.setFont(monoFont(9.0f, true));
+        g.setColour(kDim);
+        g.drawText(juce::String((int) timeMs) + " ms  per repeat", labelR.toNearestInt(), juce::Justification::centredLeft, false);
+        g.drawText(juce::String((int) std::lround(fb * 100.0f)) + " %", labelR.toNearestInt(), juce::Justification::centredRight, false);
+    }
+
+    // ---------- 3. what the repeats are made of: LOW CUT and TONE shape every repeat ----------
+    box(filt);
+    {
+        auto in = filt.reduced(10.0f, 8.0f);
+        auto foot = in.removeFromBottom(12.0f);
+        auto plot = in;
+        auto fx = [&](float f) { return plot.getX() + plot.getWidth() * std::log(f / 20.0f) / std::log(1000.0f); };
+        auto yOf = [&](float db) { return plot.getBottom() - plot.getHeight() * juce::jlimit(0.0f, 1.0f, (db + 42.0f) / 45.0f); };
+        g.setColour(kViolet.withAlpha(0.12f));
+        for (float f : { 100.0f, 1000.0f, 10000.0f })
+            g.drawVerticalLine((int) fx(f), plot.getY(), plot.getBottom());
+        const int cols = lofi > 0.02f ? 60 - (int) (lofi * 44.0f) : 160;
+        juce::Path area;
+        area.startNewSubPath(plot.getX(), plot.getBottom());
+        for (int i = 0; i <= cols; ++i)
+        {
+            const float tt = (float) (i - (lofi > 0.02f ? 0 : 0)) / (float) cols;
+            const float f = 20.0f * std::pow(1000.0f, tt);
+            const float hp = 1.0f / (1.0f + std::pow(lowHz / f, 8.0f));
+            const float lp = 1.0f / (1.0f + std::pow(f / highHz, 4.0f));
+            const float db = 10.0f * std::log10(hp * lp + 1.0e-6f);
+            const float x = plot.getX() + plot.getWidth() * tt;
+            float y = yOf(db);
+            if (lofi > 0.02f)
+                y = plot.getBottom() - std::round((plot.getBottom() - y) / (plot.getHeight() * (0.04f + 0.06f * lofi))) * plot.getHeight() * (0.04f + 0.06f * lofi);
+            if (lofi > 0.02f && i > 0)
+                area.lineTo(x, area.getCurrentPosition().y);
+            area.lineTo(x, y);
+        }
+        area.lineTo(plot.getRight(), plot.getBottom());
+        area.closeSubPath();
+        g.setGradientFill(juce::ColourGradient(kViolet.withAlpha(0.65f), 0.0f, plot.getY(), kViolet.withAlpha(0.08f), 0.0f, plot.getBottom(), false));
+        g.fillPath(area);
+        g.setColour(kPink.withAlpha(0.9f));
+        g.strokePath(area, juce::PathStrokeType(1.4f));
+        // the two cut points
+        for (int k = 0; k < 2; ++k)
+        {
+            const float f = k == 0 ? lowHz : highHz;
+            g.setColour(kLight.withAlpha(0.85f));
+            g.fillRect(fx(juce::jlimit(20.0f, 20000.0f, f)) - 0.75f, plot.getY(), 1.5f, plot.getHeight());
+        }
+        g.setFont(monoFont(9.0f, true));
+        g.setColour(kDim);
+        g.drawText("LOW CUT  " + juce::String((int) lowHz) + " Hz", foot.toNearestInt(), juce::Justification::centredLeft, false);
+        g.drawText("TONE  " + juce::String(highHz / 1000.0f, 1) + " kHz", foot.toNearestInt(), juce::Justification::centredRight, false);
+        if (lofi > 0.02f)
+        {
+            g.setColour(kPink);
+            g.drawText("LO-FI  " + juce::String((int) std::lround(lofi * 100.0f)) + " %", foot.toNearestInt(), juce::Justification::centred, false);
+        }
+    }
 }
 
 void ScreenView::paintVerb(juce::Graphics& g, juce::Rectangle<float> a)
 {
-    // deep space: every word sends soft rings out into a field of stars, they fade as the reverb dies away
     const float decay = getP(pVerbDecay), size = getP(pVerbSize), space = getP(pVerbBloom);
-    g.saveState();
-    g.reduceClipRegion(a.toNearestInt());
+    const float preS = getP(pVerbPre) * 0.001f, tone = getP(pVerbMetal), lowHz = getP(pVerbLow), mix = getP(pVerbMix);
     const float tail = 0.4f + decay * 0.45f;
 
-    // stars
-    for (int i = 0; i < 90; ++i)
+    auto field = a.removeFromTop(a.getHeight() * 0.66f);
+    a.removeFromTop(6.0f);
+    auto lower = a;
+    g.setColour(juce::Colour(6, 4, 14));
+    g.fillPath(chamfer(field, 6.0f));
+    g.saveState();
+    g.reduceClipRegion(field.toNearestInt());
+
+    const float cx = field.getCentreX(), cy = field.getCentreY();
+    const float maxR = std::max(field.getWidth(), field.getHeight()) * 0.62f;
+    const juce::Colour warm = kViolet, cold(120, 175, 255);
+    const juce::Colour hue = warm.interpolatedWith(cold, tone);
+
+    // SPACE: slow soft clouds drifting through the field (more space = more of them)
+    for (int i = 0; i < 4; ++i)
+    {
+        const float k = (float) i;
+        const float px = cx + std::sin(uiTime * (0.11f + 0.03f * k) + k * 2.0f) * field.getWidth() * 0.32f;
+        const float py = cy + std::cos(uiTime * (0.09f + 0.02f * k) + k * 1.3f) * field.getHeight() * 0.28f;
+        const float rr = 60.0f + 40.0f * space + 14.0f * k;
+        g.setGradientFill(juce::ColourGradient(hue.withAlpha(0.05f + 0.22f * space), px, py, juce::Colours::transparentBlack, px + rr, py, true));
+        g.fillEllipse(px - rr, py - rr, rr * 2.0f, rr * 2.0f);
+    }
+
+    // the wave fronts (one for every word that you sing). They start after the PRE-DELAY and grow with SIZE.
+    struct Ring { float r, alpha; };
+    std::vector<Ring> rings;
+    for (const auto& h : hits)
+    {
+        const float age = uiTime - h.born - preS;
+        if (age < 0.0f)
+            continue;
+        const float alpha = h.strength * std::exp(-age / tail);
+        if (alpha < 0.012f)
+            continue;
+        const float r = 10.0f + age * maxR * 0.24f * (0.5f + size);
+        if (r > maxR * 1.6f)
+            continue;
+        rings.push_back({ r, alpha });
+        for (int k = 0; k < 2; ++k)
+        {
+            const float rr = r * (k == 0 ? 1.0f : 0.8f);
+            g.setColour(hue.interpolatedWith(juce::Colour(90, 120, 255), juce::jmin(1.0f, age / 4.0f)).withAlpha(alpha * (k == 0 ? 0.9f : 0.35f)));
+            g.drawEllipse(cx - rr, cy - rr, rr * 2.0f, rr * 2.0f, k == 0 ? 2.2f : 1.2f);
+        }
+        // early reflections: three quick small rings right after the wave starts
+        for (int e = 0; e < 3; ++e)
+        {
+            const float ea = age - (0.018f + 0.022f * (float) e);
+            if (ea > 0.0f && ea < 0.35f)
+            {
+                const float er = 6.0f + ea * 220.0f * (0.5f + size);
+                g.setColour(kLight.withAlpha(0.45f * h.strength * (1.0f - ea / 0.35f)));
+                g.drawEllipse(cx - er, cy - er, er * 2.0f, er * 2.0f, 1.0f);
+            }
+        }
+    }
+
+    // the stars: always there, and every wave front that passes makes them flare up
+    for (int i = 0; i < 150; ++i)
     {
         const float r1 = std::fmod((float) i * 0.6180339f, 1.0f);
         const float r2 = std::fmod((float) i * 0.7548776f + 0.3f, 1.0f);
         const float r3 = std::fmod((float) i * 0.5698403f + 0.7f, 1.0f);
-        const float x = a.getX() + r1 * a.getWidth();
-        float y = a.getY() + r2 * a.getHeight() - std::fmod(uiTime * (2.0f + 10.0f * space) * (0.3f + r3), a.getHeight());
-        if (y < a.getY()) y += a.getHeight();
+        const float x = field.getX() + r1 * field.getWidth();
+        float y = field.getY() + r2 * field.getHeight() - std::fmod(uiTime * (1.5f + 8.0f * space) * (0.3f + r3), field.getHeight());
+        if (y < field.getY()) y += field.getHeight();
+        const float dist = std::hypot(x - cx, y - cy);
+        float boost = 0.0f;
+        for (const auto& rg : rings)
+            boost += rg.alpha * std::exp(-std::pow((dist - rg.r) / 16.0f, 2.0f));
+        boost = juce::jmin(1.0f, boost);
         const float tw = 0.5f + 0.5f * std::sin(uiTime * (0.6f + r3 * 1.8f) + r1 * 20.0f);
-        const float br = 0.30f + 0.40f * tw;                 // always the same look, only a quiet twinkle
-        const float s = 0.8f + 1.6f * r3 * (0.5f + 0.5f * br);
-        g.setColour(juce::Colour(200, 190, 255).withAlpha(br));
+        const float br = juce::jmin(1.0f, 0.30f + 0.28f * tw + 0.9f * boost);
+        const float s = 0.8f + 1.4f * r3 + 2.2f * boost;
+        g.setColour(juce::Colour(200, 190, 255).interpolatedWith(cold, 0.4f * tone).withAlpha(br));
         g.fillEllipse(x - s, y - s, s * 2.0f, s * 2.0f);
-        if (br > 0.55f)
+        if (boost > 0.12f || br > 0.62f)
         {
-            g.setColour(kViolet.withAlpha(0.25f * br));
-            g.fillEllipse(x - s * 3.0f, y - s * 3.0f, s * 6.0f, s * 6.0f);
+            g.setColour(hue.withAlpha(0.30f * br));
+            g.fillEllipse(x - s * 3.2f, y - s * 3.2f, s * 6.4f, s * 6.4f);
+            if (boost > 0.35f)
+            {
+                g.setColour(juce::Colours::white.withAlpha(0.6f * boost));
+                g.drawLine(x - s * 4.0f, y, x + s * 4.0f, y, 0.8f);
+                g.drawLine(x, y - s * 4.0f, x, y + s * 4.0f, 0.8f);
+            }
         }
     }
 
-    // rings
-    const float cx = a.getCentreX(), cy = a.getCentreY();
-    const float maxR = std::max(a.getWidth(), a.getHeight()) * 0.6f;
-    for (const auto& h : hits)
+    // sparks flying out of every hit
+    for (const auto& s : glints)
     {
-        const float age = uiTime - h.born;
-        const float alpha = h.strength * std::exp(-age / tail);
-        if (alpha < 0.01f)
-            continue;
-        const float r = 12.0f + age * maxR * 0.22f * (0.5f + size);
-        if (r > maxR * 1.5f)
-            continue;
-        for (int k = 0; k < 2; ++k)
-        {
-            const float rr = r * (k == 0 ? 1.0f : 0.8f);
-            g.setColour(kViolet.interpolatedWith(juce::Colour(90, 120, 255), juce::jmin(1.0f, age / 4.0f)).withAlpha(alpha * (k == 0 ? 0.9f : 0.4f)));
-            g.drawEllipse(cx - rr, cy - rr, rr * 2.0f, rr * 2.0f, k == 0 ? 2.0f : 1.2f);
-        }
+        const float k = juce::jlimit(0.0f, 1.0f, s.life / s.maxLife);
+        g.setColour(juce::Colours::white.withAlpha(0.8f * k));
+        g.fillEllipse(cx + s.x - s.size, cy + s.y - s.size, s.size * 2.0f, s.size * 2.0f);
+        g.setColour(hue.withAlpha(0.5f * k));
+        g.drawLine(cx + s.x, cy + s.y, cx + s.x - s.vx * 0.05f, cy + s.y - s.vy * 0.05f, 1.2f);
     }
-    g.setColour(kViolet.withAlpha(0.4f));
+    g.setColour(hue.withAlpha(0.5f));
     g.fillEllipse(cx - 4.0f, cy - 4.0f, 8.0f, 8.0f);
     g.restoreState();
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.strokePath(chamfer(field.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+
+    // ---------- lower left: how the tail dies away (DECAY) and when it starts (PRE-DELAY) ----------
+    auto lowL = lower.removeFromLeft(lower.getWidth() * 0.5f - 3.0f);
+    lower.removeFromLeft(6.0f);
+    auto lowR = lower;
+    for (auto r : { lowL, lowR })
+    {
+        g.setColour(juce::Colour(10, 6, 20));
+        g.fillPath(chamfer(r, 5.0f));
+        g.setColour(kViolet.withAlpha(0.35f));
+        g.strokePath(chamfer(r.reduced(0.5f), 5.0f), juce::PathStrokeType(1.0f));
+    }
+    {
+        auto in = lowL.reduced(8.0f, 6.0f);
+        auto foot = in.removeFromBottom(11.0f);
+        const float span = juce::jmax(0.8f, decay * 1.05f + preS);
+        auto X = [&](float t) { return in.getX() + in.getWidth() * t / span; };
+        juce::Path p;
+        p.startNewSubPath(in.getX(), in.getBottom());
+        p.lineTo(X(preS), in.getBottom());
+        for (int i = 0; i <= 80; ++i)
+        {
+            const float t = preS + (span - preS) * (float) i / 80.0f;
+            const float amp = std::exp(-6.9f * (t - preS) / juce::jmax(0.2f, decay));
+            p.lineTo(X(t), in.getBottom() - in.getHeight() * amp * 0.92f);
+        }
+        p.lineTo(in.getRight(), in.getBottom());
+        p.closeSubPath();
+        g.setGradientFill(juce::ColourGradient(hue.withAlpha(0.7f), 0.0f, in.getY(), hue.withAlpha(0.06f), 0.0f, in.getBottom(), false));
+        g.fillPath(p);
+        g.setColour(kPink.withAlpha(0.9f));
+        g.strokePath(p, juce::PathStrokeType(1.3f));
+        for (int e = 0; e < 4; ++e)                                    // the first echoes of the room
+        {
+            const float tx = X(preS + 0.012f + 0.017f * (float) e);
+            g.setColour(kLight.withAlpha(0.7f - 0.12f * (float) e));
+            g.fillRect(tx - 0.8f, in.getBottom() - in.getHeight() * (0.55f - 0.1f * (float) e), 1.6f, in.getHeight() * (0.55f - 0.1f * (float) e));
+        }
+        // a dot that runs along the curve while a word is ringing out
+        for (const auto& h : hits)
+        {
+            const float age = uiTime - h.born;
+            if (age > 0.0f && age < span)
+            {
+                const float amp = age < preS ? 0.0f : std::exp(-6.9f * (age - preS) / juce::jmax(0.2f, decay));
+                g.setColour(juce::Colours::white.withAlpha(0.9f * (1.0f - age / span)));
+                g.fillEllipse(X(age) - 2.5f, in.getBottom() - in.getHeight() * amp * 0.92f - 2.5f, 5.0f, 5.0f);
+            }
+        }
+        g.setFont(monoFont(9.0f, true));
+        g.setColour(kDim);
+        g.drawText("PRE " + juce::String((int) std::lround(preS * 1000.0f)) + " ms", foot.toNearestInt(), juce::Justification::centredLeft, false);
+        g.drawText(juce::String(decay, 1) + " s", foot.toNearestInt(), juce::Justification::centredRight, false);
+    }
+
+    // ---------- lower right: the colour of the tail (LOW CUT removes the bass, TONE opens the top) ----------
+    {
+        auto in = lowR.reduced(8.0f, 6.0f);
+        auto foot = in.removeFromBottom(11.0f);
+        float pulse = 0.0f;
+        for (const auto& h : hits)
+        {
+            const float age = uiTime - h.born;
+            pulse = juce::jmax(pulse, h.strength * std::exp(-juce::jmax(0.0f, age - preS) / tail));
+        }
+        const int bars = 28;
+        const float bwid = in.getWidth() / (float) bars;
+        for (int i = 0; i < bars; ++i)
+        {
+            const float t = (float) i / (float) (bars - 1);
+            const float f = 40.0f * std::pow(400.0f, t);
+            const float hp = 1.0f / (1.0f + std::pow(lowHz / f, 4.0f));
+            const float top = 0.25f + 0.75f * tone;
+            const float tilt = f > 3000.0f ? std::pow(top, std::log(f / 3000.0f) / std::log(5.0f)) : 1.0f;
+            const float shimmer = 0.80f + 0.20f * std::sin(uiTime * (2.0f + 0.4f * (float) i) + (float) i);
+            const float h = juce::jlimit(0.03f, 1.0f, 0.95f * hp * tilt * (0.40f + 0.60f * pulse) * shimmer + 0.04f);
+            const float bh = in.getHeight() * h;
+            g.setColour(hue.interpolatedWith(kPink, t * 0.6f).withAlpha(0.35f + 0.5f * hp));
+            g.fillRect(in.getX() + (float) i * bwid + 0.8f, in.getBottom() - bh, bwid - 1.6f, bh);
+        }
+        g.setFont(monoFont(9.0f, true));
+        g.setColour(kDim);
+        g.drawText("LOW CUT " + juce::String((int) lowHz) + " Hz", foot.toNearestInt(), juce::Justification::centredLeft, false);
+        g.drawText("TONE " + juce::String((int) std::lround(tone * 100.0f)) + " %", foot.toNearestInt(), juce::Justification::centredRight, false);
+    }
+    juce::ignoreUnused(mix);
 }
 
 void ScreenView::paintGhost(juce::Graphics& g, juce::Rectangle<float> a)
@@ -1659,18 +2206,89 @@ void ScreenView::paintGhost(juce::Graphics& g, juce::Rectangle<float> a)
 
 void ScreenView::paintLimit(juce::Graphics& g, juce::Rectangle<float> a)
 {
+    const float thrKnob = getP(pLimGain);
+    const float ceilDb = getP(pLimCeil);
+    const float thrDb = proc.limThrDb.load();     // where the limiter starts to act, measured on the voice before the limiter
+
+    auto info = a.removeFromBottom(44.0f);
+    a.removeFromBottom(6.0f);
+    auto plotBox = a;
+
+    g.setColour(juce::Colour(10, 6, 20));
+    g.fillPath(chamfer(plotBox, 6.0f));
+    g.setColour(kViolet.withAlpha(0.35f));
+    g.strokePath(chamfer(plotBox.reduced(0.5f), 6.0f), juce::PathStrokeType(1.0f));
+
+    auto plot = plotBox.reduced(12.0f, 14.0f);
+    plot.removeFromRight(24.0f);
+    const float lo = -48.0f;
+    auto yOf = [&](float db) { return plot.getBottom() - plot.getHeight() * juce::jlimit(0.0f, 1.0f, (db - lo) / (0.0f - lo)); };
+    drawGrid(g, plot, 8, 4);
+    g.setFont(monoFont(8.0f));
     g.setColour(kDim);
-    g.setFont(monoFont(11.0f, true));
-    g.drawText("OUTPUT", a.removeFromTop(16.0f).toNearestInt(), juce::Justification::centredLeft, false);
-    drawBar(g, a.removeFromTop(20.0f), std::pow(uiOut[0], 0.5f), kViolet);
-    a.removeFromTop(8.0f);
-    drawBar(g, a.removeFromTop(20.0f), std::pow(uiOut[1], 0.5f), kViolet);
-    a.removeFromTop(16.0f);
-    g.drawText("GAIN REDUCTION", a.removeFromTop(16.0f).toNearestInt(), juce::Justification::centredLeft, false);
-    drawBar(g, a.removeFromTop(20.0f), -uiLim / 12.0f, kPink);
-    g.setColour(kLight);
-    g.setFont(monoFont(40.0f, true));
-    g.drawText(juce::String(uiLim, 1) + " dB", a.toNearestInt(), juce::Justification::centred, false);
+    for (int d = 0; d >= -48; d -= 12)
+        g.drawText(juce::String(d), juce::Rectangle<int>((int) plot.getRight() + 3, (int) yOf((float) d) - 5, 22, 10), juce::Justification::centredLeft, false);
+
+    const int n = BaradProcessor::kHist;
+    const int pos = proc.histPos.load();
+    const float bw = plot.getWidth() / (float) n;
+    const float thrY = yOf(thrDb);
+    for (int i = 0; i < n; ++i)
+    {
+        const int idx = (pos + i) % n;
+        const float inLin = proc.histLimIn[(size_t) idx].load();
+        const float inDb = 20.0f * std::log10(std::max(inLin, 1.0e-5f));
+        const float gr = 20.0f * std::log10(std::max(proc.histLimGR[(size_t) idx].load(), 1.0e-4f));     // <= 0
+        const float x = plot.getX() + (float) i * bw;
+        const float y = yOf(inDb);
+        if (y < plot.getBottom() - 0.5f)
+        {
+            // everything under the threshold stays as it is (violet); the part above is what the limiter works on (pink)
+            g.setColour(kViolet.withAlpha(0.55f));
+            g.fillRect(x, juce::jmax(y, thrY), bw - 0.6f, plot.getBottom() - juce::jmax(y, thrY));
+            if (y < thrY)
+            {
+                g.setColour(kPink.withAlpha(0.95f));
+                g.fillRect(x, y, bw - 0.6f, thrY - y);
+            }
+        }
+        if (gr < -0.2f)
+        {
+            const float h = juce::jlimit(0.0f, 1.0f, -gr / 12.0f) * plot.getHeight() * 0.5f;
+            g.setColour(juce::Colour(255, 205, 240).withAlpha(0.55f));
+            g.fillRect(x, plot.getY(), bw - 0.6f, h);
+        }
+    }
+
+    const float dash[2] = { 5.0f, 4.0f };
+    g.setColour(kPink);
+    g.drawDashedLine(juce::Line<float>(plot.getX(), thrY, plot.getRight(), thrY), dash, 2, 1.5f);
+    g.setFont(monoFont(9.0f, true));
+    g.drawText("THRESHOLD", plot.withHeight(12.0f).withY(thrY - 13.0f).toNearestInt(), juce::Justification::centredLeft, false);
+    g.setColour(kLight.withAlpha(0.8f));
+    g.drawHorizontalLine((int) yOf(ceilDb), plot.getX(), plot.getRight());
+    g.drawText("CEILING", plot.withHeight(12.0f).withY(yOf(ceilDb) + 2.0f).toNearestInt(), juce::Justification::centredLeft, false);
+
+    // readouts
+    auto cell = [&](juce::Rectangle<float> r, const juce::String& name, const juce::String& value, bool hot)
+    {
+        g.setColour(juce::Colour(10, 6, 20));
+        g.fillPath(chamfer(r, 5.0f));
+        g.setColour(kViolet.withAlpha(0.35f));
+        g.strokePath(chamfer(r.reduced(0.5f), 5.0f), juce::PathStrokeType(1.0f));
+        g.setFont(monoFont(8.0f, true));
+        g.setColour(kDim);
+        g.drawText(name, r.reduced(8.0f, 3.0f).withHeight(11.0f).toNearestInt(), juce::Justification::centredLeft, false);
+        g.setFont(monoFont(16.0f, true));
+        g.setColour(hot ? kPink : kLight);
+        g.drawText(value, r.reduced(8.0f, 0.0f).withTrimmedTop(12.0f).toNearestInt(), juce::Justification::centredLeft, false);
+    };
+    const float w3 = (info.getWidth() - 12.0f) / 3.0f;
+    cell(info.removeFromLeft(w3), "THRESHOLD", juce::String(thrKnob, 1) + " dB", false);
+    info.removeFromLeft(6.0f);
+    cell(info.removeFromLeft(w3), "CEILING", juce::String(ceilDb, 1) + " dB", false);
+    info.removeFromLeft(6.0f);
+    cell(info, "REDUCTION", juce::String(uiLim, 1) + " dB", uiLim < -0.3f);
 }
 
 // =============================================================================
@@ -1872,7 +2490,7 @@ void MeterModule::paint(juce::Graphics& g)
     drawHullPanel(g, r, 5.0f);
 
     static const char* titles[NumPages] = { "LEVELS", "", "INPUT  /  GATE", "", "COMPRESSOR METER", "BAND LIFT", "DE-ESSER METER",
-                                            "OUTPUT", "OUTPUT", "OUTPUT", "", "LEVELS", "LIMITER METER", "", "" };
+                                            "OUTPUT", "OUTPUT", "OUTPUT", "", "LEVELS", "LIMITER METER", "" };
     auto in = r.reduced(10.0f, 6.0f);
     g.setFont(monoFont(9.0f, true));
     g.setColour(kDim);
@@ -1966,7 +2584,7 @@ BaradEditor::BaradEditor(BaradProcessor& p)
 
     {
         static const int onParam[NumPages] = { -1, pOnTune, pOnGate, pOnEq, pOnComp, pOnSat, pOnDess, pOnDouble,
-                                               pOnChorus, pOnDelay, pOnVerb, pOnGhost, pOnLimit, pOnSfx, -1 };
+                                               pOnChorus, pOnDelay, pOnVerb, pOnGhost, pOnLimit, pOnSfx };
         for (int i = 0; i < NumPages; ++i)
         {
             if (onParam[i] < 0)
@@ -2019,15 +2637,6 @@ BaradEditor::BaradEditor(BaradProcessor& p)
         }
     }
 
-    const auto& presets = presetList();
-    for (int i = 0; i < (int) presets.size(); ++i)
-    {
-        auto b = std::make_unique<juce::TextButton>(presets[(size_t) i].name);
-        b->onClick = [this, i] { applyPreset(i); };
-        addChildComponent(*b);
-        presetButtons.push_back(std::move(b));
-    }
-
     for (auto& sp : sparks)
         sp = { 10.0f + hdrRng.nextFloat() * 920.0f, hdrRng.nextFloat() * 64.0f,
                0.15f + hdrRng.nextFloat() * 0.4f, 1.0f + hdrRng.nextFloat() * 2.2f, hdrRng.nextFloat() * 6.28f };
@@ -2051,24 +2660,6 @@ void BaradEditor::setParamValue(int index, float value)
         prm->setValueNotifyingHost(prm->convertTo0to1(value));
 }
 
-void BaradEditor::applyPreset(int index)
-{
-    const auto& presets = presetList();
-    if (index < 0 || index >= (int) presets.size())
-        return;
-
-    for (int i = 0; i < NumParams; ++i)
-        if (auto* prm = baradProc.apvts.getParameter(paramDefs()[i].id))
-            prm->setValueNotifyingHost(prm->convertTo0to1(paramDefs()[i].def));
-
-    for (const auto& v : presets[(size_t) index].values)
-        if (auto* prm = baradProc.apvts.getParameter(v.id))
-            prm->setValueNotifyingHost(prm->convertTo0to1(v.value));
-
-    presetName = presets[(size_t) index].name;
-    repaint();
-}
-
 void BaradEditor::setPage(int newPage)
 {
     page = newPage;
@@ -2082,7 +2673,6 @@ void BaradEditor::layoutPage()
     if (knobs.size() != (size_t) NumParams)
         return;
     for (auto& k : knobs) if (k) { k->setVisible(false); k->setCompact(false); }
-    for (auto& b : presetButtons) b->setVisible(false);
     if (listenBtn) listenBtn->setVisible(false);
     if (pingBtn) pingBtn->setVisible(false);
     for (auto& b : keyBtns) b->setVisible(false);
@@ -2126,19 +2716,6 @@ void BaradEditor::layoutPage()
         {
             scaleBtns[(size_t) i]->setBounds(content.getX() + 1 + (i % 4) * 85, top + 244 + (i / 4) * 32, 83, 28);
             scaleBtns[(size_t) i]->setVisible(true);
-        }
-        return;
-    }
-
-    if (page == PgPresets)
-    {
-        const int cols = 3;
-        const int w = content.getWidth() / cols, h = 52;
-        for (int i = 0; i < (int) presetButtons.size(); ++i)
-        {
-            presetButtons[(size_t) i]->setBounds(content.getX() + (i % cols) * w + 3,
-                                                 top + (i / cols) * h, w - 6, h - 8);
-            presetButtons[(size_t) i]->setVisible(true);
         }
         return;
     }
@@ -2261,9 +2838,6 @@ void BaradEditor::buildCache()
     // right panel
     drawHullPanel(g, juce::Rectangle<float>(552.0f, 108.0f, 372.0f, 392.0f), 13.0f, "MK-I  //  VOCAL CHAIN");
 
-    // strip for the small knobs
-    drawHullPanel(g, juce::Rectangle<float>(10.0f, 508.0f, 920.0f, 68.0f), 6.0f);
-
     // syrup bar frame
     drawHullPanel(g, trough(), 6.0f);
 
@@ -2295,6 +2869,14 @@ void BaradEditor::buildCache()
     }
 
     drawOuterHull(g, getWidth(), getHeight());
+
+    // the strip for the small knobs is drawn only on the pages that have small knobs
+    stripImg = juce::Image(juce::Image::ARGB, (int) (920 * sc), (int) (68 * sc), true);
+    {
+        juce::Graphics gs(stripImg);
+        gs.addTransform(juce::AffineTransform::scale(sc));
+        drawHullPanel(gs, juce::Rectangle<float>(0.0f, 0.0f, 920.0f, 68.0f), 6.0f);
+    }
 }
 
 void BaradEditor::updateFx()
@@ -2632,10 +3214,8 @@ void BaradEditor::paint(juce::Graphics& g)
     if (cache.isNull() || cache.getWidth() != getWidth() * 2)
         buildCache();
     g.drawImage(cache, getLocalBounds().toFloat());
-
-    g.setFont(monoFont(13.0f, true));
-    g.setColour(kLight);
-    g.drawText("PRESET:  " + presetName, 270, 16, 300, 30, juce::Justification::centred, false);
+    if (!secondaryKnobs(page).empty() && stripImg.isValid())
+        g.drawImage(stripImg, juce::Rectangle<float>(10.0f, 508.0f, 920.0f, 68.0f));
 
     // out meters
     for (int c = 0; c < 2; ++c)
@@ -2661,7 +3241,7 @@ void BaradEditor::paint(juce::Graphics& g)
     }
 
     static const char* modNames[NumPages] = {
-        "HOME", "TUNE", "GATE", "EQ", "COMPRESSOR", "SATURATE", "DE-ESSER", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMITER", "SFX", "PRESETS"
+        "HOME", "TUNE", "GATE", "EQ", "COMPRESSOR", "SATURATE", "DE-ESSER", "DOUBLE", "CHORUS", "DELAY", "VERB", "GHOST", "LIMITER", "SFX"
     };
     g.setFont(monoFont(19.0f, true));
     g.setColour(kLight);

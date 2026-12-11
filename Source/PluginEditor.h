@@ -9,7 +9,7 @@
 
 enum PageId
 {
-    PgHome, PgTune, PgGate, PgEq, PgComp, PgSat, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx, PgPresets,
+    PgHome, PgTune, PgGate, PgEq, PgComp, PgSat, PgDess, PgDouble, PgChorus, PgDelay, PgVerb, PgGhost, PgLimit, PgSfx,
     NumPages
 };
 
@@ -110,6 +110,12 @@ private:
     std::vector<Hit> hits;
     float uiTime = 0.0f, hitSlow = 0.0f, lastHit = -10.0f;
 
+    // sparks that fly out of every hit (REVERB screen) and the measured stereo picture (DOUBLE / CHORUS)
+    struct Glint { float x, y, vx, vy, life, maxLife, size; };
+    std::vector<Glint> glints;
+    juce::Random uiRng;
+    float stCorr = 1.0f, stWidth = 0.0f;
+
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScreenView)
 };
@@ -178,14 +184,12 @@ private:
     void buildCache();
     void setPage(int newPage);
     void layoutPage();
-    void applyPreset(int index);
 
     BaradProcessor& baradProc;
     NeonLookAndFeel lnf;
 
     std::vector<std::unique_ptr<juce::TextButton>> tabs;
     std::vector<std::unique_ptr<PowerLed>> leds;                 // one per tab (empty for HOME / PRESETS)
-    std::vector<std::unique_ptr<juce::TextButton>> presetButtons;
     std::vector<std::unique_ptr<juce::TextButton>> keyBtns;      // TUNE page: 12 keys
     std::vector<std::unique_ptr<juce::TextButton>> scaleBtns;    // TUNE page: 7 scales
     void setParamValue(int index, float value);
@@ -198,9 +202,8 @@ private:
     ScreenView screen;
     MeterModule meters { baradProc };
 
-    juce::Image cache;
+    juce::Image cache, stripImg;
     int page = PgHome;
-    juce::String presetName { "INIT" };
     float meterSm[2] = { 0.0f, 0.0f };
 
     struct Spark { float x, y, v, s, ph; };

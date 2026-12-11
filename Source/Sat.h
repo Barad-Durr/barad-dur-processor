@@ -38,6 +38,8 @@ struct SatChain
     };
 
     static constexpr int kBands = 3;
+    Svf exPre[2], exHp[2], exHp2[2];              // sparkle: only the top of the voice goes in (above 4 kHz), only what is made above 7 kHz comes out
+    float exEnv[2] = { 0.0f, 0.0f }, exDc[2] = { 0.0f, 0.0f };
     struct Band
     {
         Svf f[2];
@@ -68,6 +70,9 @@ struct SatChain
             band[0].f[c].set(sr, 160.0);
             band[1].f[c].set(sr, 2600.0);
             band[2].f[c].set(sr, 8000.0);
+            exPre[c].set(sr, 4200.0);
+            exHp[c].set(sr, 7000.0);
+            exHp2[c].set(sr, 7000.0);
         }
         reset();
     }
@@ -75,14 +80,18 @@ struct SatChain
     void reset()
     {
         for (auto& b : band) { b.env = 0.0f; b.gSm = 0.0f; b.ref = 1.0e-3f; b.f[0].reset(); b.f[1].reset(); b.lp1[0] = b.lp1[1] = 0.0f; }
+        exPre[0].reset(); exPre[1].reset(); exHp[0].reset(); exHp[1].reset(); exHp2[0].reset(); exHp2[1].reset();
+        exEnv[0] = exEnv[1] = exDc[0] = exDc[1] = 0.0f;
     }
 
-    // amt 0..1; processes a stereo pair in place
-    void process(float* x, float amt)
+    // amt 0..1; weight and spark 0..1 (0.5 = the standard amount); processes a stereo pair in place
+    void process(float* x, float amt, float weight = 0.5f, float spark = 0.6f)
     {
         // ---------- 1. compander / exciter ----------
-        const float gMax[kBands] = { 2.0f * amt, 1.7f * amt, 1.4f * amt };
+        // WEIGHT sets how much the body is lifted, SPARKLE how much the air is lifted (and how much new "air" is made)
+        const float gMax[kBands] = { 2.0f * amt * (0.4f + 1.2f * weight), 1.7f * amt, 1.9f * amt * (0.35f + 1.1f * spark) };
         float add[2] = { 0.0f, 0.0f };
+        float pres[2] = { 0.0f, 0.0f };
         for (int bI = 0; bI < kBands; ++bI)
         {
             Band& b = band[bI];
@@ -112,6 +121,28 @@ struct SatChain
             b.gSm += (gT - b.gSm) * 0.02f;                 // the gain itself is smoothed: no ripple, no distortion
             add[0] += s[0] * b.gSm;
             add[1] += s[1] * b.gSm;
+            if (bI == 1) { pres[0] = s[0]; pres[1] = s[1]; }
+        }
+
+        // ---------- 2. sparkle: new "air" made from the presence band (like an exciter, but only above 7 kHz) ----------
+        // the presence band is levelled, squared (this creates content an octave higher), the part above 7 kHz is kept
+        // and added back in proportion to how loud the voice is up there. Quiet noise is left alone.
+        const float spk = amt * spark * 1.3f;
+        for (int c = 0; c < 2; ++c)
+        {
+            float pl, e;
+            exPre[c].run(pres[c], pl, e);                 // e = the voice above about 4 kHz
+            exEnv[c] = std::max(std::abs(e), exEnv[c] * 0.9985f);
+            const float en = e / (exEnv[c] + 1.0e-4f);
+            float sq = en * en;
+            exDc[c] += 0.002f * (sq - exDc[c]);
+            sq -= exDc[c];
+            float lpv, hpv, lp2, hp2;
+            exHp[c].run(sq, lpv, hpv);
+            exHp2[c].run(hpv, lp2, hp2);
+            hpv = hp2;
+            const float gate = std::min(1.0f, std::max(0.0f, (exEnv[c] - 0.0015f) / 0.006f));
+            add[c] += hpv * exEnv[c] * spk * gate;
         }
         x[0] += add[0];
         x[1] += add[1];

@@ -25,6 +25,7 @@ enum ParamIndex
     pDblTime, pPunch, pSat,
     pOnTune, pOnGate, pOnEq, pOnComp, pOnSat, pOnDess, pOnDouble, pOnChorus, pOnDelay, pOnVerb, pOnGhost, pOnLimit, pOnSfx,
     pVerbLow,
+    pDlyLow, pDlyLofi, pGhostLow, pLimMakeup, pGateRange, pSatWeight, pSatSpark,
     NumParams
 };
 
@@ -61,8 +62,8 @@ inline const ParamDef* paramDefs()
         { "compress",     "COMPRESS",     0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "compThr",      "THRESHOLD",  -40.0f,  0.0f,   0.0f,  1.0f, "dB", 1, false },
         { "ratio",        "RATIO",        1.0f, 20.0f,   3.0f,  0.5f, ":1", 1, false },
-        { "attack",       "ATTACK",       0.1f, 80.0f,  10.0f,  0.4f, "ms", 1, false },
-        { "release",      "RELEASE",     20.0f, 800.0f, 120.0f, 0.5f, "ms", 0, false },
+        { "attack",       "ATTACK",       0.1f, 80.0f,   5.0f,  0.4f, "ms", 1, false },
+        { "release",      "RELEASE",     20.0f, 800.0f, 110.0f, 0.5f, "ms", 0, false },
         { "makeup",       "MAKEUP",     -18.0f, 18.0f,   0.0f,  1.0f, "dB", 1, false },
         { "compMix",      "MIX",          0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
 
@@ -73,19 +74,19 @@ inline const ParamDef* paramDefs()
         { "distortion",   "DRIVE",        0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
 
         { "bits",         "CRUSH",         0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
-        { "rate",         "RATE",         0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
-        { "crushMix",     "MIX",          0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
+        { "rate",         "CRUSH RATE",   0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
+        { "crushMix",     "CRUSH MIX",    0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
         { "underwater",   "UNDERWATER",   0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
 
         { "flangerMix",   "FLANGER",      0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
-        { "flangerRate",  "RATE",         0.05f, 5.0f,   0.35f, 0.4f, "Hz", 2, false },
-        { "flangerDepth", "DEPTH",        0.0f,  1.0f,   0.7f,  1.0f, "%",  0, false },
-        { "flangerFb",    "FEEDBACK",     0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
+        { "flangerRate",  "FLG RATE",     0.05f, 5.0f,   0.35f, 0.4f, "Hz", 2, false },
+        { "flangerDepth", "DEPTH",        0.0f,  1.0f,   0.85f, 1.0f, "%",  0, false },
+        { "flangerFb",    "FLG FEEDBACK", -1.0f, 1.0f,   0.55f, 1.0f, "%",  0, false },
         { "pan",          "PAN",          0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "speed",        "SPEED",        0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
 
         { "dblAmt",       "MIX",          0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
-        { "dblWidth",     "WIDTH",        0.0f,  1.0f,   0.9f,  1.0f, "%",  0, false },
+        { "dblWidth",     "WIDTH",        0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
         { "dblDet",       "DETUNE",       0.0f,  1.0f,   0.45f,  1.0f, "%",  0, false },
 
         { "chMix",        "MIX",          0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
@@ -106,11 +107,11 @@ inline const ParamDef* paramDefs()
 
         { "ghost",        "MIX",          0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
         { "ghostLen",     "LENGTH",       1.0f, 12.0f,   6.0f,  0.5f, "s",  1, false },
-        { "ghostBright",  "BRIGHT",       0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false },
+        { "ghostBright",  "BRIGHT",       0.0f,  1.0f,   1.0f,  1.0f, "%",  0, false },
         { "ghostRise",    "RISE",         0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
 
         { "limCeil",      "CEILING",    -12.0f,  0.0f,  -0.3f,  1.0f, "dB", 1, false },
-        { "limGain",      "THRESHOLD",  -24.0f,  0.0f,   0.0f,  1.0f, "dB", 1, false },
+        { "limGain",      "THRESHOLD",  -30.0f,  0.0f,   0.0f,  1.0f, "dB", 1, false },
         { "limRel",       "RELEASE",     10.0f, 500.0f,  80.0f, 0.5f, "ms", 0, false },
 
         { "helicopter",   "HELICOPTER",   0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
@@ -141,7 +142,14 @@ inline const ParamDef* paramDefs()
         { "onGhost", "GHOST ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
         { "onLimit", "LIMIT ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
         { "onSfx", "SFX ON", 0.0f, 1.0f, 1.0f, 1.0f, "", 0, true },
-        { "verbLow",      "LOW CUT",     20.0f, 600.0f, 140.0f, 0.4f, "Hz", 0, false }
+        { "verbLow",      "LOW CUT",     20.0f, 600.0f, 140.0f, 0.4f, "Hz", 0, false },
+        { "dlyLow",       "LOW CUT",     20.0f, 1200.0f, 20.0f, 0.4f, "Hz", 0, false },
+        { "dlyLofi",      "LO-FI",        0.0f,  1.0f,   0.0f,  1.0f, "%",  0, false },
+        { "ghostLow",     "LOW CUT",     20.0f, 1200.0f, 250.0f, 0.4f, "Hz", 0, false },
+        { "limMakeup",    "MAKEUP",     -12.0f, 12.0f,   0.0f,  1.0f, "dB", 1, false },
+        { "gateRange",    "RANGE",      -80.0f, -6.0f, -30.0f,  1.0f, "dB", 0, false },
+        { "satWeight",    "WEIGHT",       0.0f,  1.0f,   0.5f,  1.0f, "%",  0, false },
+        { "satSpark",     "SPARKLE",      0.0f,  1.0f,   0.6f,  1.0f, "%",  0, false }
     };
     return defs;
 }
@@ -174,13 +182,11 @@ inline bool isInternal(int i)
     switch (i)
     {
         case pSpace:
-        case pGateRel:
-        case pCompThr: case pRatio: case pAttack: case pRelease: case pCompMix:
-        case pRate: case pCrushMix: case pStut:
-        case pFlgRate: case pFlgDepth: case pFlgFb:
-        case pGhostLen: case pGhostBright: case pGhostRise:
-        case pLimCeil: case pLimRel:
-        case pTuneHuman: case pTuneFlex: case pTuneFormant: case pTuneTrans:
+        case pCompThr: case pRatio:
+        case pStut:
+        case pFlgDepth:
+        case pGhostLen: case pGhostRise:
+        case pTuneFormant:
             return true;
         default:
             return false;
@@ -190,19 +196,20 @@ inline bool isInternal(int i)
 // v[] holds the knob values (internal ones may hold anything). This fills in the internal ones.
 inline void deriveParams(float* v)
 {
-    v[pGateRel] = 120.0f;
-
     // one COMP knob: fixed threshold that gets lower and a ratio that gets higher as you turn it up.
     const float a = v[pCompress];
     v[pCompThr] = -18.0f - 22.0f * a;
     v[pRatio] = 1.0f + 9.0f * a;
-    v[pAttack] = 5.0f;  v[pRelease] = 110.0f;
-    v[pCompMix] = 1.0f;
     v[pStut] = 0.0f;
-
-    v[pRate] = v[pBits] * 0.7f;
-    v[pCrushMix] = std::min(1.0f, v[pBits] * 4.0f);
-    v[pFlgRate] = 0.3f;   v[pFlgDepth] = 0.75f;  v[pFlgFb] = 0.6f;
-    v[pGhostLen] = 7.0f;  v[pGhostBright] = 0.85f; v[pGhostRise] = 0.5f;
+    v[pFlgDepth] = 0.85f;
+    v[pGhostLen] = 7.0f;
+    v[pGhostRise] = 0.5f;
+    v[pTuneFormant] = 0.0f;
+    // settings that are not shown as knobs: fixed values
+    v[pAttack] = 5.0f;    v[pRelease] = 110.0f;  v[pCompMix] = 1.0f;
+    v[pGateRel] = 120.0f; v[pGateRange] = -30.0f;
+    v[pTuneHuman] = 0.0f; v[pTuneFlex] = 0.0f;   v[pTuneTrans] = 0.0f;
+    v[pSatWeight] = 0.5f; v[pSatSpark] = 0.6f;
+    v[pGhostBright] = 1.0f;
     v[pLimCeil] = -0.3f;  v[pLimRel] = 80.0f;
 }

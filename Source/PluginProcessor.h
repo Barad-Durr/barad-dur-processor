@@ -11,6 +11,8 @@
 #include "Tune.h"
 #include "RevVerb.h"
 #include "Room.h"
+#include "Delay.h"
+#include "Drive.h"
 #include "Sat.h"
 #include "Cosmos.h"
 
@@ -59,12 +61,19 @@ public:
     std::atomic<float> limGR { 0.0f };       // dB, <= 0
     std::atomic<float> satLift[3] { { 0.0f }, { 0.0f }, { 0.0f } };   // dB lifted in body / presence / air
     std::atomic<float> gateOpen { 1.0f };    // 1 = open
+    std::atomic<float> gateGainNow { 1.0f };
+    std::atomic<float> limThrDb { 0.0f };   // where the limiter starts to act, in dB of the voice level before the limiter
     std::atomic<float> ghostSwell { 1.0f };
 
     static constexpr int kHist = 128;
     static constexpr int kScope = 512;
     std::array<std::atomic<float>, kHist> histPeak {};
     std::array<std::atomic<float>, kHist> histCompIn {}, histCompOut {};   // voice before / after the compressor
+    std::array<std::atomic<float>, kHist> histInPk {};      // voice level entering the chain (peak per step)
+    std::array<std::atomic<float>, kHist> histGate {};      // gate gain 0..1
+    std::array<std::atomic<float>, kHist> histOutL {}, histOutR {};   // output peak per channel (delay screen)
+    std::array<std::atomic<float>, kHist> histLimIn {};     // level before the limiter's push
+    std::array<std::atomic<float>, kHist> histLimGR {};     // limiter gain (linear)
     std::atomic<int> histPos { 0 };
     std::array<std::atomic<float>, kScope> scopeL {};
     std::array<std::atomic<float>, kScope> scopeR {};
@@ -108,9 +117,10 @@ private:
     float lastDessFreq = -1.0f;
     float envHigh = 0.0f, envFull = 0.0f, dessG = 1.0f;
 
-    // crusher
+    // drive + crusher
+    HeavyDrive heavy;
     float held[2] = { 0.0f, 0.0f };
-    int crushCount = 0;
+    float crushAcc = 1.0f;
 
     // underwater
     juce::dsp::StateVariableTPTFilter<float> uwFilter;
@@ -135,9 +145,7 @@ private:
     float chPhase = 0.0f;
 
     // delay
-    DelayBuf dlyBuf[2];
-    float dlyLp[2] = { 0.0f, 0.0f };
-    float dlyTimeSm = 0.0f;
+    LoFiDelay delay;
 
     // reverb + ghost
     RoomVerb room;
@@ -146,7 +154,7 @@ private:
     DelayBuf ghostDly[2];
     int ghostLat = 0;
     bool ghostActive = false;
-    float ghoHp = 0.0f;
+    float ghoHp = 0.0f, ghoHp2 = 0.0f, ghoLp[2] = { 0.0f, 0.0f };
 
     // envelopes
     float env = 0.0f, relCoef = 0.999f;
@@ -160,6 +168,8 @@ private:
     // meters
     int scopeCount = 0, histCount = 0;
     float histMax = 0.0f, cpkIn = 0.0f, cpkOut = 0.0f;
+    float hInMax = 0.0f, hLimIn = 0.0f, hLimGmin = 1.0f, hOutL = 0.0f, hOutR = 0.0f;
+    float limEnvIn = 0.0f, limEnvOut = 0.0f, limAuto = 1.0f;
 
     void loadEffective(float* v) const;
 
