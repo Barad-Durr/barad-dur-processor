@@ -35,12 +35,12 @@ else()
 endif()
 
 juce_add_plugin(BaradDurProcessor
-    COMPANY_NAME "BaradDur Audio"
-    BUNDLE_ID com.baraddur.audio.processor
-    PLUGIN_MANUFACTURER_CODE Brdr
-    PLUGIN_CODE Bdp1
+    COMPANY_NAME "Alien Audio"
+    BUNDLE_ID com.alienaudio.processor
+    PLUGIN_MANUFACTURER_CODE Alna
+    PLUGIN_CODE Aln1
     FORMATS ${BARAD_FORMATS}
-    PRODUCT_NAME "Barad-Dur Processor"
+    PRODUCT_NAME "Alien Processor"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE

@@ -1,13 +1,13 @@
-; Inno Setup script: Windows installer for Barad-Dur Processor
+; Inno Setup script: Windows installer for Alien Processor
 [Setup]
-AppName=Barad-Dur Processor
+AppName=Alien Processor
 AppVersion=2.0.0
-AppPublisher=BaradDur Audio
-DefaultDirName={autopf}\Barad-Dur Processor
+AppPublisher=Alien Audio
+DefaultDirName={autopf}\Alien Processor
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 OutputDir=..
-OutputBaseFilename=BaradDurProcessor-Windows-Setup
+OutputBaseFilename=AlienProcessor-Windows-Setup
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 PrivilegesRequired=admin
@@ -15,4 +15,4 @@ Compression=lzma
 SolidCompression=yes
 
 [Files]
-Source: "..\dist\Barad-Dur Processor.vst3\*"; DestDir: "{commoncf64}\VST3\Barad-Dur Processor.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\Alien Processor.vst3\*"; DestDir: "{commoncf64}\VST3\Alien Processor.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
